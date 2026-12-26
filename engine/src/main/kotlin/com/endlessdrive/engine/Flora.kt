@@ -119,11 +119,12 @@ internal class Flora {
             val s = sqrt(1f - u * u * 0.98f); val rad = lr[k] * r.range(0.72f, 1f)
             val dx = cos(a) * s; val dy = u; val dz = sin(a) * s
             val x = lx[k] + dx * rad; val y = ly[k] + dy * rad * 0.85f; val z = lz[k] + dz * rad
-            card(x, y, z, dx + r.range(-0.7f, 0.7f), dy * 0.6f + r.range(-0.5f, 0.6f), dz + r.range(-0.7f, 0.7f), size * r.range(0.8f, 1.15f), if (tall) 1536 else 1024, 0, bx * 0.6f, ccy, bz * 0.6f, h)
+            card(x, y, z, dx + r.range(-0.7f, 0.7f), dy * 0.6f + r.range(-0.5f, 0.6f), dz + r.range(-0.7f, 0.7f), size * r.range(0.8f, 1.15f), if (tall) 1536 else 1024, 0, bx * 0.6f, ccy, bz * 0.6f, h, lx[k], ly[k], lz[k], lr[k])
         }
     }
 
-    private fun card(x: Float, y: Float, z: Float, fx: Float, fy: Float, fz: Float, size: Float, px: Int, py: Int, cx: Float, cy: Float, cz: Float, h: Float) {
+    private fun card(x: Float, y: Float, z: Float, fx: Float, fy: Float, fz: Float, size: Float, px: Int, py: Int, cx: Float, cy: Float, cz: Float, h: Float,
+                     lx: Float = cx, ly: Float = cy, lz: Float = cz, lr: Float = 0f) {
         var l = 1f / sqrt(fx * fx + fy * fy + fz * fz + 1e-6f)
         val nx = fx * l; val ny = fy * l; val nz = fz * l
         // tangent frame with a random spin
@@ -139,7 +140,16 @@ internal class Flora {
             var ox = qx - cx; var oy = (qy - cy) * 0.9f + 0.7f; var oz = qz - cz
             val ol = sqrt(ox * ox + oy * oy + oz * oz); ox /= ol; oy /= ol; oz /= ol
             val depth = (ol / (h * 0.30f)).coerceIn(0f, 1f)
-            m.color((0.34f + 0.66f * depth) * (0.70f + 0.30f * (qy / h)), 0.25f + 0.55f * qy / h * depth, 0f, 1f)
+            var shade = (0.34f + 0.66f * depth) * (0.70f + 0.30f * (qy / h))
+            if (lr > 0f) {
+                // each lobe is a volume of its own: lit on its crown, dark underneath and where it meets its neighbours
+                var ex = qx - lx; var ey = qy - ly + 0.25f; var ez = qz - lz
+                val el = sqrt(ex * ex + ey * ey + ez * ez) + 1e-4f; ex /= el; ey /= el; ez /= el
+                shade *= (0.62f + 0.48f * ey).coerceIn(0.24f, 1f) * (0.55f + 0.45f * (el / (lr * 1.25f)).coerceIn(0f, 1f)) * 1.12f
+                ox = ox * 0.38f + ex * 0.62f; oy = oy * 0.38f + ey * 0.62f; oz = oz * 0.38f + ez * 0.62f
+                val nl = 1f / sqrt(ox * ox + oy * oy + oz * oz + 1e-6f); ox *= nl; oy *= nl; oz *= nl
+            }
+            m.color(shade.coerceAtMost(1f), 0.25f + 0.55f * qy / h * depth, 0f, 1f)
             m.vert(qx, qy, qz, ox, oy, oz, (px + 2 + (i * 0.5f + 0.5f) * 508f) / 2048f, (py + 2 + (0.5f - j * 0.5f) * 508f) / 1024f)
         }
         m.index(base, base + 1, base + 2); m.index(base, base + 2, base + 3)

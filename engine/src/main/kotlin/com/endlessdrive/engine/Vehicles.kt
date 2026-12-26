@@ -506,7 +506,7 @@ internal class Vehicles(private val m: Mesh) {
         m.box(0f, 3.235f, 4.555f, 1.235f, 0.035f, 0.015f); m.box(0f, 0.975f, 4.555f, 1.235f, 0.045f, 0.02f)
         m.color(0xdfe1df); m.surface(0.45f, 0.10f)
         mirrored { d -> m.bevelBox(d * 0.585f, 2.105f, 4.548f, 0.565f, 1.075f, 0.016f, 0.01f) }
-        m.color(0xffffff); m.decal(512, 384, 256, 100); m.quad(-1.08f, 2.18f, 4.568f, -0.10f, 2.18f, 4.568f, -0.10f, 2.80f, 4.568f, -1.08f, 2.80f, 4.568f); m.noDecal()
+        m.color(0xffffff); m.decal(530, 394, 440, 72); m.quad(-1.10f, 2.42f, 4.568f, -0.10f, 2.42f, 4.568f, -0.10f, 2.584f, 4.568f, -1.10f, 2.584f, 4.568f); m.noDecal()
         chrome()
         for (x in floatArrayOf(-0.86f, -0.30f, 0.30f, 0.86f)) {
             m.box(x, 2.09f, 4.60f, 0.014f, 1.09f, 0.014f)

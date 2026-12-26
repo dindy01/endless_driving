@@ -307,10 +307,12 @@ class ChunkMesher(private val models: Models) {
             chunk.lampCount = 1
         }
         // signs
+        signHere = false
         if (index > 4 && index % 23 == 11) at(Models.GANTRY, 8, 0f, 0f, 0f)
         else if (rng.chance(0.22f)) {
             val id = when (rng.nextInt(5)) { 0, 1 -> Models.SPEED_SIGN; 2 -> Models.SCENIC_SIGN; 3 -> Models.PARK_SIGN; else -> Models.CURVE_SIGN }
             at(id, 10, Cfg.RAIL_X + 1.35f, -0.25f, -0.06f)
+            signHere = true
         }
         val lakeSide = terrain.lakeSide
         val lakeNow = lakeHere(8)
@@ -370,6 +372,8 @@ class ChunkMesher(private val models: Models) {
         }
     }
 
+    private var signHere = false
+
     private fun plants(chunk: Chunk, q: Quality) {
         // ---- trees on a jittered grid, thinned by the terrain's density field
         val step = 5.6f / sqrt(q.scenery)
@@ -382,6 +386,7 @@ class ChunkMesher(private val models: Models) {
                     val j = ((s + rng.range(-0.4f, 0.4f) * step) / 2f).coerceIn(0f, 15.99f)
                     val u = rng.nextFloat(); val v = rng.nextFloat(); val w = rng.nextFloat(); val yaw = rng.range(0f, 6.28f)
                     if (abs(lat) < 9f || chunk.trees.n >= chunk.treeKind.size) continue
+                    if (signHere && lat > 0f && lat < 15f && j < 11.5f) continue           // keep the sign readable from the road
                     ground(j, lat)
                     var d = terrain.treeDensity(hx + ox, hz + oz, hs)
                     if (abs(lat) < 15f) d *= 0.55f                              // keep the verge open
@@ -419,7 +424,7 @@ class ChunkMesher(private val models: Models) {
             val shade = 0.85f + 0.3f * w
             // same greens as the ground they grow from; flowers pick a drift colour
             val accent = if (kind == 2) (if (terrain.noise((hx + ox) / 60.0, 5.0) > 0.5f) 4f else if (w < 0.6f) 5f else 6f) else 7f
-            byKind[kind].add(hx, hy - 0.04f, hz, sc, (0.33f + 0.21f * dry) * shade, (0.43f + 0.05f * dry) * shade, (0.20f + 0.09f * dry) * shade, 1f, sin(yaw), cos(yaw), 0.85f + 0.5f * v, accent)
+            byKind[kind].add(hx, hy - 0.04f, hz, sc, (0.315f + 0.215f * dry) * shade, (0.385f + 0.075f * dry) * shade, (0.215f + 0.085f * dry) * shade, 1f, sin(yaw), cos(yaw), 0.85f + 0.5f * v, accent)
         }
     }
 
@@ -580,9 +585,9 @@ class ChunkMesher(private val models: Models) {
         private val LEAF = floatArrayOf(
             0.27f, 0.36f, 0.24f, 0.34f, 0.42f, 0.26f,
             0.23f, 0.34f, 0.27f, 0.30f, 0.40f, 0.30f,
-            0.33f, 0.42f, 0.19f, 0.43f, 0.47f, 0.21f,
-            0.25f, 0.36f, 0.17f, 0.35f, 0.42f, 0.19f,
-            0.26f, 0.36f, 0.18f, 0.35f, 0.42f, 0.20f,
+            0.315f, 0.375f, 0.215f, 0.40f, 0.425f, 0.235f,
+            0.245f, 0.325f, 0.195f, 0.33f, 0.385f, 0.215f,
+            0.25f, 0.325f, 0.20f, 0.33f, 0.38f, 0.22f,
         )
     }
 }
