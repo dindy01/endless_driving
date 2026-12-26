@@ -18,8 +18,8 @@ internal class Flora {
     private val r = Rng(41)
 
     init {
-        def(SPRUCE) { spruce(11.5f, 2.35f, 13, 9, 2) }; def(SPRUCE + LOD1) { spruce(11.5f, 2.35f, 7, 6, 1) }
-        def(FIR) { spruce(9.0f, 2.5f, 10, 9, 2) }; def(FIR + LOD1) { spruce(9.0f, 2.5f, 6, 6, 1) }
+        def(SPRUCE) { spruce(11.5f, 2.25f, 18, 8, 2, 1.95f) }; def(SPRUCE + LOD1) { spruce(11.5f, 2.3f, 11, 6, 1, 2.0f) }
+        def(FIR) { spruce(9.0f, 2.35f, 15, 8, 2, 1.95f) }; def(FIR + LOD1) { spruce(9.0f, 2.4f, 9, 6, 1, 2.0f) }
         def(BIRCH) { broadleaf(9.5f, 74, 1.55f, true, 5) }; def(BIRCH + LOD1) { broadleaf(9.5f, 26, 2.5f, true, 5) }
         def(MAPLE) { broadleaf(7.6f, 84, 1.7f, false, 6) }; def(MAPLE + LOD1) { broadleaf(7.6f, 28, 2.8f, false, 6) }
         for (k in 0 until TREES) def(k + IMPOSTOR) { impostor(k) }
@@ -38,7 +38,7 @@ internal class Flora {
         val base = m.nv
         for (j in 0..segs) {
             val t = j.toFloat() / segs
-            val rr = r0 * (1f - 0.88f * t) * (if (j == 0) 1.35f else 1f)
+            val rr = r0 * (1f - 0.93f * t) * (if (j == 0) 1.35f else 1f)
             m.color(0.55f + 0.35f * t, 0.10f * t * t, 1f, 1f)
             for (k in 0..sides) {
                 val a = k * 6.2831855f / sides; val c = cos(a); val s = sin(a)
@@ -52,58 +52,49 @@ internal class Flora {
         }
     }
 
-    /** Tiers of drooping boughs: each is a ragged-edged skirt around the trunk, tilted and jittered. */
-    private fun spruce(h: Float, radius: Float, tiers: Int, sides: Int, rings: Int) {
-        trunk(h * 0.97f, h * 0.0155f, 0f, 0f, 6, 3)
-        val y0 = h * 0.07f
+    /**
+     * Whorls of drooping boughs. Every bough is its own bent, ragged-edged fan with its own length, droop and
+     * roll, so the outline is irregular and daylight shows between the tiers.
+     */
+    private fun spruce(h: Float, radius: Float, tiers: Int, sides: Int, rings: Int, wide: Float) {
+        trunk(h * 0.985f, h * 0.0150f, 0f, 0f, 6, 3)
+        val y0 = h * 0.10f
         for (i in 0 until tiers) {
-            val t = i.toFloat() / tiers
-            // convex lower part, slender tip
-            val prof = (1f - t) * (0.62f + 0.38f * (1f - t)) / 1f * (1f + 0.10f * sin(i * 2.4f))
-            val rr = radius * (prof + 0.045f)
-            val drop = rr * 0.62f + h * 0.052f
-            val yTop = y0 + (h - y0) * (t * 1.0f + 0.9f / tiers * 0.5f) + drop * 0.62f
-            val yy = if (yTop > h) h else yTop
-            val phase = r.range(0f, 6.28f); val shift = r.nextInt(sides)
-            val tiltA = r.range(0f, 6.28f); val tilt = 0.07f * rr
-            val base = m.nv
-            val jr = FloatArray(sides + 1) { r.range(0.84f, 1.14f) }; jr[sides] = jr[0]
-            val jy = FloatArray(sides + 1) { r.range(-0.16f, 0.12f) * rr }; jy[sides] = jy[0]
-            for (g in 0..rings) {
-                val q = g.toFloat() / rings
-                for (k in 0..sides) {
-                    val a = phase + k * 6.2831855f / sides; val c = cos(a); val s = sin(a)
-                    val rad = rr * (0.03f + 0.97f * q) * (1f + (jr[k] - 1f) * q)
-                    val y = yy - drop * (0.42f * q + 0.58f * q * q) + q * jy[k] + q * tilt * cos(a - tiltA)
-                    val shadeIn = 0.30f + 0.70f * q
-                    m.color(shadeIn * (0.62f + 0.38f * t), 0.12f * t + 0.10f * q, 0f, 1f)
-                    val l = 1f / sqrt(1f + 0.55f * 0.55f)
-                    // the skirt texture tiles once around; start on a random side so tiers differ
-                    val u = (k + shift).let { if (it > sides) it - sides else it }.toFloat() / sides
-                    val uu = if (k < sides && k + shift == sides) 1f else u
-                    m.vert(c * rad, y, s * rad, c * l, 0.55f * l, s * l, (uu * 1022f + 1f) / 2048f, (q * 505f + 4f) / 1024f)
+            val t = i / (tiers - 0.3f)
+            val prof = (1f - t) * (0.66f + 0.34f * (1f - t))
+            val n = maxOf(4, (sides * (0.62f + 0.38f * (1f - t)) + 0.5f).toInt())
+            val phase = r.range(0f, 6.28f)
+            val yTop = y0 + (h * 1.005f - y0) * (t + 0.55f / tiers)
+            for (k in 0 until n) {
+                val a = phase + (k + r.range(-0.22f, 0.22f)) * 6.2831855f / n
+                val len = radius * (prof + 0.050f) * r.range(0.78f, 1.16f)
+                val half = 3.1415927f / n * wide                               // half opening angle
+                val droop = len * r.range(0.42f, 0.72f) + h * 0.018f
+                val roll = r.range(-0.20f, 0.20f)
+                val yy = yTop + r.range(-0.03f, 0.03f) * h * (1f - t * 0.6f) + len * 0.22f
+                val span = 0.24f; val u0 = r.range(0f, 1f - span); val mirror = r.chance(0.5f)
+                val lift = r.range(0.90f, 1.05f)
+                val base = m.nv
+                for (g in 0..rings) {
+                    val q = g.toFloat() / rings
+                    for (e in -1..1) {
+                        val b = a + e * half; val c = cos(b); val s = sin(b)
+                        val rad = len * (0.02f + 0.98f * q) * (if (e == 0) 1f else 0.93f)
+                        // boughs leave the trunk almost level, then bend down; the edges hang lower than the spine
+                        val y = yy - droop * (0.30f * q + 0.70f * q * q) - (if (e == 0) 0f else 0.10f * len * q) + e * roll * rad * half
+                        m.color((0.26f + 0.74f * q) * (0.66f + 0.34f * t) * lift, 0.10f * t + 0.10f * q, 0f, 1f)
+                        val ny = 0.62f; val nl = 1f / sqrt(1f + ny * ny)
+                        val uu = u0 + span * (if (mirror) 0.5f - e * 0.5f else 0.5f + e * 0.5f)
+                        m.vert(c * rad, y, s * rad, c * nl, ny * nl, s * nl, (uu * 1022f + 1f) / 2048f, (q * 505f + 4f) / 1024f)
+                    }
                 }
-            }
-            val w = sides + 1
-            for (g in 0 until rings) for (k in 0 until sides) {
-                val a = base + g * w + k
-                val wrap = k + shift == sides   // the column whose left edge is u = 1 must restart at u = 0
-                if (wrap) {
-                    // duplicate the left edge with u = 0
-                    val n0 = dup(a); val n1 = dup(a + w)
-                    m.index(n0, a + w + 1, n1); m.index(n0, a + 1, a + w + 1)
-                } else { m.index(a, a + w + 1, a + w); m.index(a, a + 1, a + w + 1) }
+                for (g in 0 until rings) for (e in 0..1) {
+                    val o = base + g * 3 + e
+                    m.index(o, o + 4, o + 3); m.index(o, o + 1, o + 4)
+                }
             }
         }
     }
-
-    private fun dup(k: Int): Int {
-        val o = k * Mesh.STRIDE; val v = m.v
-        val c = v[o + 8]
-        m.color((c and 255) / 255f, (c shr 8 and 255) / 255f, 0f, 1f)
-        return m.vert(f(v[o]), f(v[o + 1]), f(v[o + 2]), f(v[o + 3]), f(v[o + 4]), f(v[o + 5]), 1f / 2048f, f(v[o + 7]))
-    }
-    private fun f(b: Int) = Float.fromBits(b)
 
     /** Trunk, a few limbs and a crown of leaf-cluster cards spread over overlapping lobes. */
     private fun broadleaf(h: Float, cards: Int, size: Float, tall: Boolean, seed: Int) {

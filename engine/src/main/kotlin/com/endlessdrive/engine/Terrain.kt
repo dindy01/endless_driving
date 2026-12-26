@@ -4,6 +4,8 @@ import com.endlessdrive.core.Road
 import com.endlessdrive.core.RoadFrame
 import kotlin.math.abs
 import kotlin.math.cos
+import java.io.DataInputStream
+import java.util.zip.InflaterInputStream
 
 /**
  * The land around the road as one continuous function of world position, so the detailed verge mesh, the
@@ -25,12 +27,18 @@ class Terrain {
     var fields = 0f; private set
     var town = 0f; private set
     var lake = 0f; private set
+    /** 0..1 how much of the eroded range shows here. */
+    var mount = 0f; private set
+    /** Shift of the range texture for this seed, metres. */
+    var offX = 0.0; private set
+    var offZ = 0.0; private set
     /** Perpendicular distance to the road (signed, + = right). */
     var lat = 0f; private set
 
     fun bind(road: Road, seed: Long) {
         this.road = road
         this.seed = (seed xor (seed ushr 32)).toInt() * 31 + 7
+        offX = (this.seed and 0x1fff).toDouble(); offZ = ((this.seed ushr 13) and 0x1fff).toDouble()
         lakeSide = if ((this.seed ushr 3) and 1 == 0) -1f else 1f
     }
 
@@ -59,16 +67,15 @@ class Terrain {
         return s / n
     }
 
-    /** Ridged fractal noise, 0..1, sharp crests. */
-    private fun ridged(x: Double, z: Double): Float {
-        var s = 0f; var amp = 0.5f; var fr = 1.0; var w = 1f; var n = 0f
-        for (k in 0 until 5) {
-            var r = 1f - abs(noise(x * fr + k * 31.7, z * fr + k * 11.9) * 2 - 1)
-            r *= r * w
-            w = (r * 1.8f).coerceIn(0f, 1f)
-            s += r * amp; n += amp; amp *= 0.5f; fr *= 2.07
-        }
-        return s / n
+    /** Eroded range (metres), bicubically smooth enough at the 16 m sampling of the height map. */
+    private fun range(wx: Double, wz: Double): Float {
+        val u = (wx + offX) / CELL; val v = (wz + offZ) / CELL
+        val fu = Math.floor(u); val fv = Math.floor(v)
+        val i = fu.toInt() and MASK; val j = fv.toInt() and MASK; val i1 = (i + 1) and MASK; val j1 = (j + 1) and MASK
+        val a = (u - fu).toFloat(); val b = (v - fv).toFloat()
+        val m = MOUNTAIN
+        val p = m[j * N + i]; val q = m[j * N + i1]; val r = m[j1 * N + i]; val s = m[j1 * N + i1]
+        return (p + (q - p) * a) * (1 - b) + (r + (s - r) * a) * b
     }
 
     private fun ss(a: Float, b: Float, x: Float): Float { val t = ((x - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
@@ -116,17 +123,14 @@ class Terrain {
         val rise = (a - 15f).coerceAtLeast(0f)
         var land = plain + hillW * (0.33f * rise * rise / (rise + 26f)) * (1f + 0.30f * n1) * (1f - 0.45f * ss(240f, 700f, a))
         if (land < -4.6f) land = -4.6f + (land + 4.6f) * 0.2f
-        // mountains
-        val far = if (lakeW > 0f) 420f + (980f - 420f) * lakeW + 160f * n2 else 420f + 160f * n2
-        val m = ((a - far) / 1700f).coerceIn(0f, 1f)
-        if (m > 0f) {
-            val rg = ridged(wx / 1150.0, wz / 1150.0)
-            land += ss(0f, 1f, m) * (150f + 760f * rg) + ss(0f, 0.12f, m) * 26f * (0.5f + 0.5f * n1)
-        }
+        // mountains: further back behind the lake
+        val foot = (if (side == lakeSide) 900f else 430f) + 170f * n2
+        mount = ss(0f, 1f, (a - foot) / 1500f)
+        if (mount > 0f) { land = land * (1f - 0.7f * mount) + range(wx, wz) * HEIGHT * mount }
         // lake basin with a wandering shoreline, small islands and a far shore
         if (lakeW > 0f) {
             val shore = 25f + 22f * noise(wz / 70.0, 1.1) + 7f * noise(wz / 19.0, 4.4)
-            var basin = ss(shore - 13f, shore + 16f, a) * (1f - ss(far - 70f, far + 25f, a))
+            var basin = ss(shore - 13f, shore + 16f, a) * (1f - ss(foot - 90f, foot + 40f, a))
             val isl = noise(wx / 95.0 + 40.0, wz / 95.0)
             if (a > 110f && isl > 0.80f) basin *= 1f - ss(0.80f, 0.90f, isl) * 0.80f * ss(110f, 160f, a)
             land += (LAKE_Y - 6f - land) * basin * lakeW
@@ -150,11 +154,27 @@ class Terrain {
         val patch = noise(wx / 58.0, wz / 58.0) * 0.65f + noise(wx / 21.0, wz / 21.0) * 0.35f
         val cover = forest * 0.95f + fields * 0.16f + town * 0.22f + ss(60f, 170f, a) * (fields + town) * 0.62f
         var d = ss(0.72f - 0.62f * cover, 0.92f - 0.62f * cover, patch)
-        d *= ss(LAKE_Y + 0.9f, LAKE_Y + 2.4f, y) * (1f - ss(190f, 300f, y + 60f * (patch - 0.5f))) * (1f - ss(0.75f, 1.15f, slope))
+        d *= ss(LAKE_Y + 0.9f, LAKE_Y + 2.4f, y) * (1f - ss(210f, 330f, y + 60f * (patch - 0.5f))) * (1f - ss(0.75f, 1.15f, slope))
         return d
     }
 
     companion object {
+        const val HEIGHT = 0.66f
+        private const val N = 512
+        private const val MASK = N - 1
+        private const val CELL = 16.0
+        private val MOUNTAIN: FloatArray by lazy {
+            val raw = checkNotNull(Terrain::class.java.getResourceAsStream("/tex/mountain_h.bin"))
+            DataInputStream(raw.buffered(1 shl 16)).use { d ->
+                val n = d.readInt(); val peak = d.readFloat()
+                check(n == N)
+                val b = ByteArray(n * n * 2)
+                DataInputStream(InflaterInputStream(d)).readFully(b)
+                val out = FloatArray(n * n)
+                for (y in 0 until n) { var v = 0; for (x in 0 until n) { val k = y * n + x; v = (v + ((b[k].toInt() and 255) shl 8 or (b[n * n + k].toInt() and 255))) and 0xffff; out[k] = v * peak / 65535f } }
+                out
+            }
+        }
         const val LAKE_Y = -6.2f
         const val BLOCK = 288.0
         const val FOREST = 0

@@ -114,7 +114,7 @@ class Road(seed: Long = 1L) {
 
     companion object {
         const val STEP = 2.0
-        private const val N = 2048
+        private const val N = 4096
         private const val MASK = N - 1
     }
 }

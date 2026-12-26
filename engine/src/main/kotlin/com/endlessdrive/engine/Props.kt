@@ -274,7 +274,7 @@ class Models {
         fun bx(u: Float, v: Float, hu: Float, hv: Float, o: Float, t: Float) = if (axis == 0) m.box(x + u, y + v, z + sg * o, hu, hv, t, true) else m.box(x + sg * o, y + v, z + u, t, hv, hu, true)
         m.color(0xf3f1ec); m.surface(0.25f, 0.02f)
         bx(0f, h + 0.05f, w + 0.12f, 0.05f, 0.03f, 0.05f); bx(0f, -h - 0.05f, w + 0.14f, 0.05f, 0.04f, 0.07f); bx(-w - 0.05f, 0f, 0.05f, h, 0.03f, 0.045f); bx(w + 0.05f, 0f, 0.05f, h, 0.03f, 0.045f)
-        m.color(if (lit) 0xffc36a else 0x27323c); m.surface(0.95f, if (lit) 0.35f else 0.8f, if (lit) 0.46f else 0f); bx(0f, 0f, w, h, 0.0f, 0.03f)
+        m.color(if (lit) 0x8a5f2c else 0x27323c); m.surface(0.95f, 0.8f, if (lit) 0.40f else 0f); bx(0f, 0f, w, h, 0.0f, 0.03f)
         m.color(0xf3f1ec); m.surface(0.25f, 0.02f); bx(0f, 0f, 0.022f, h, 0.03f, 0.02f); bx(0f, h * 0.3f, w, 0.022f, 0.03f, 0.02f)
     }
 

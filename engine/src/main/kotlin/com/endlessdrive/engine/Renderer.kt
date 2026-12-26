@@ -33,7 +33,9 @@ class Renderer(quality: Quality) {
         private set
     /** Turn off for offline rendering. */
     var adaptive = true
-    /** Set by the harness to force everything to be built before a frame. */
+    /** Inspection and trailer camera: back, lateral, up, then look-at ahead, lateral, up (road space, relative to the player), field of view. */
+    var freeCamera: FloatArray? = null
+    /** Statistics of the last frame. */
     var drawCalls = 0; private set
     var triangles = 0; private set
 
@@ -60,7 +62,7 @@ class Renderer(quality: Quality) {
     private var quadVao = 0; private var waterVao = 0
     private var treeVbo = 0
     private var tNoise = 0; private var tDecal = 0; private var tRoad = 0; private var tGround = 0; private var tWater = 0; private var tFx = 0; private var tFoliage = 0
-    private var tImpostor = 0
+    private var tImpostor = 0; private var tMount = 0
 
     // targets
     private var outW = 1; private var outH = 1
@@ -94,7 +96,7 @@ class Renderer(quality: Quality) {
     private var ox = 0f; private var oy = 0f; private var oz = 0f
     private var sinH = 0f; private var cosH = 1f; private var slope = 0f
     private var clock = 0f; private var frame = 0
-    private var boost = 0f; private var camLat = 0f; private var camYaw = 0f; private var fov = 50f
+    private var boost = 0f; private var camLat = 0f; private var fov = 50f
     private var wheelSpin = 0f; private var pitch = 0f; private var lastSpeed = 0f; private var brakeGlow = 0f
     private var lakeNear = false
     private var lastState = -1
@@ -143,7 +145,7 @@ class Renderer(quality: Quality) {
         gl.activeTexture(0)
         tNoise = Textures.load(gl, "noise", true); tDecal = Textures.load(gl, "decals", false)
         tRoad = Textures.load(gl, "road", true); tGround = Textures.load(gl, "ground", true)
-        tWater = Textures.load(gl, "water", true); tFx = Textures.load(gl, "fx", false); tFoliage = Textures.load(gl, "foliage", false)
+        tWater = Textures.load(gl, "water", true); tFx = Textures.load(gl, "fx", false); tFoliage = Textures.load(gl, "foliage", false); tMount = Textures.load(gl, "mountain", true)
 
         gl.bindVertexArray(0)
         create(modelGpu); upload(modelGpu, models.mesh, false)
@@ -210,7 +212,7 @@ class Renderer(quality: Quality) {
     }
 
     private fun bindTextures() {
-        val t = intArrayOf(tNoise, tDecal, tRoad, tGround, tWater, reflTex, shadowTex, tFoliage, bloomTex[0])
+        val t = intArrayOf(tNoise, tDecal, tRoad, tGround, tWater, reflTex, shadowTex, tFoliage, bloomTex[0], tMount)
         for (k in t.indices) { gl.activeTexture(k); gl.bindTexture(t[k]) }
         gl.activeTexture(7)
     }
@@ -366,7 +368,8 @@ class Renderer(quality: Quality) {
         if (gen != boundGen || world.seed != boundSeed) {
             for (c in chunks) c.generation = -1
             for (c in farChunks) c.generation = -1
-            mesher.bind(world.road, world.seed); boundGen = gen; boundSeed = world.seed; camLat = world.x; camYaw = 0f }
+            mesher.bind(world.road, world.seed); boundGen = gen; boundSeed = world.seed; camLat = world.x; boost = 0f; brakeGlow = 0f; pitch = 0f; lastSpeed = world.speed
+        }
         boost += ((if (world.boosting) 1f else 0f) - boost) * (1f - exp(-dt * 5f))
         brakeGlow += ((if (world.braking && world.state == World.RUNNING) 1f else 0f) - brakeGlow) * (1f - exp(-dt * 18f))
         wheelSpin = (wheelSpin + world.speed * dt / 0.345f) % 6.2831855f
@@ -426,23 +429,31 @@ class Renderer(quality: Quality) {
         val yaw = world.yaw
         val hs = sinH * cos(yaw) + cosH * sin(yaw); val hc = cosH * cos(yaw) - sinH * sin(yaw)
         val dead = world.state == World.OVER || world.state == World.CRASHING
-        e.put(7, ox + hs * 1.7f, oy, oz - hc * 1.7f, (e.night * 1.55f + e.dusk * 0.30f + e.rain * 0.22f) * (if (dead) 0.55f else 1f))
+        e.put(7, ox + hs * 1.7f, oy, oz - hc * 1.7f, (e.night * 2.9f + e.dusk * 0.35f + e.rain * 0.22f) * (if (dead) 0.55f else 1f))
         val l = 1f / sqrt(1f + slope * slope)
         e.put(8, hs * l, slope * l, -hc * l, e.f[8 * 4 + 3])
         e.put(9, wrap(camX), camY.toFloat(), wrap(camZ), 0f)
         e.put(10, 1f / maxOf(1, quality.shadowRes), 0f, 0f, if (quality.shadowRes > 0) 1f - 0.35f * e.night else 0f)
         e.put(15, 1f / w, 1f / h, 0f, 2f * tanY / h)
         for (k in 0 until 6) e.put(16 + k, 0f, 0f, 0f, 0f)
+        e.put(22, 0f, 0f, 0f, -1f)
     }
 
     /** World offsets for texture lookups, wrapped to a period every used texture scale divides. */
-    private fun wrap(d: Double): Float = (d - floor(d / 1024.0) * 1024.0).toFloat()
+    private fun wrap(d: Double): Float = (d - floor(d / 8192.0) * 8192.0).toFloat()
 
     private fun setupCamera(world: World, dt: Float) {
         val road = world.road
         val lx: Double; val ly: Double; val lz: Double
         var roll = 0f
-        if (world.state == World.ATTRACT) {
+        val free = freeCamera
+        if (free != null) {
+            road.frame(maxOf(1.0, world.s - free[0]), f)
+            camX = f.x + cos(f.heading) * free[1]; camZ = f.z + sin(f.heading) * free[1]; camY = f.y + free[2].toDouble()
+            road.frame(maxOf(1.0, world.s + free[3]), f)
+            lx = f.x + cos(f.heading) * free[4]; lz = f.z + sin(f.heading) * free[4]; ly = f.y + free[5].toDouble()
+            fov = free[6]
+        } else if (world.state == World.ATTRACT) {
             // slow orbit around the car, close and low
             val orbit = -0.42f + 0.80f * sin(clock * 0.11f)
             road.frame(maxOf(1.0, world.s - 6.6 * cos(orbit)), f)
@@ -501,13 +512,11 @@ class Renderer(quality: Quality) {
             upload(c.mesh, mesher.mesh, true)
             send(Gl.ARRAY_BUFFER, c.plants.vbo, mesher.plantData.data, mesher.plantData.n * Instances.STRIDE, true)
         }
-        val ff = floor((world.s - 60.0) / ChunkMesher.FAR_LENGTH).toInt()
+        val ff = floor((world.s - 900.0) / ChunkMesher.FAR_LENGTH).toInt()
         budget = 1
         for (k in ff until ff + MAX_FAR) {
-            if (k < -1) continue
             val c = farChunks[Math.floorMod(k, MAX_FAR)]
             if (c.index == k && c.generation == gen) continue
-            if (k < 0) { c.index = k; c.generation = gen; c.n = 0; c.boatCount = 0; for (q in 0 until Flora.TREES) c.treeN[q] = 0; continue }
             if (k - ff < MAX_FAR - 2 || budget-- > 0) {
                 mesher.buildFar(world.road, c, k, quality)
                 c.generation = gen
@@ -519,7 +528,15 @@ class Renderer(quality: Quality) {
     }
 
     private fun live(c: Chunk) = c.generation == boundGen && c.index >= 0
-    private fun live(c: FarChunk) = c.generation == boundGen && c.n > 0
+    private fun live(c: FarChunk) = c.generation == boundGen && c.index != Int.MIN_VALUE && farVisible(c)
+    /** Slabs span the whole width of the land, so only those entirely behind the camera can be skipped. */
+    private fun farVisible(c: FarChunk): Boolean {
+        val z = (c.originZ - camZ).toFloat()
+        // forward is -z; a slab fully behind only shows when the view is turned towards it
+        if (z < 300f) return true
+        val fl = sqrt(basis[6] * basis[6] + basis[8] * basis[8])
+        return -basis[8] / fl * 1f < abs(basis[6]) / fl * tanX + 0.05f
+    }
 
     /** Sorts trees into detail levels (with a dithered hand-over) and shadow casters. */
     private fun gatherTrees() {
@@ -611,7 +628,7 @@ class Renderer(quality: Quality) {
         gl.bindFramebuffer(Gl.FRAMEBUFFER, shadowFbo)
         gl.viewport(0, 0, res * 2, res)
         gl.clear(Gl.DEPTH_BUFFER_BIT)
-        gl.enable(Gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.6f, 3f)
+        gl.enable(Gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2.2f, 4f)
         for (c in 0..1) {
             gl.viewport(c * res, 0, res, res)
             System.arraycopy(shadowM, c * 16, oneM, 0, 16)
@@ -628,14 +645,27 @@ class Renderer(quality: Quality) {
     // ------------------------------------------------------------------ reflection
 
     private fun reflectionPass(world: World, wet: Boolean) {
-        val plane = if (wet) world.road.height(world.s + 6.0) else Terrain.LAKE_Y
-        Mat4.identity(refl); refl[5] = -1f; refl[13] = 2f * (plane - camY.toFloat())
+        // wet road: mirror about the plane of the road ahead (it may climb), lake: a level plane
+        var nx = 0f; var ny = 1f; var nz = 0f
+        val plane: Double
+        if (wet) {
+            locate(world, world.s + 14.0, 0f, 0f)
+            val l = 1f / sqrt(1f + slope * slope)
+            nx = -slope * sinH * l; ny = l; nz = slope * cosH * l
+            plane = camY + (nx * ox + ny * oy + nz * oz) / ny
+        } else plane = Terrain.LAKE_Y.toDouble()
+        val d = ((plane - camY) * ny).toFloat()
+        Mat4.identity(refl)
+        refl[0] = 1f - 2f * nx * nx; refl[1] = -2f * nx * ny; refl[2] = -2f * nx * nz
+        refl[4] = -2f * nx * ny; refl[5] = 1f - 2f * ny * ny; refl[6] = -2f * ny * nz
+        refl[8] = -2f * nx * nz; refl[9] = -2f * ny * nz; refl[10] = 1f - 2f * nz * nz
+        refl[12] = 2f * d * nx; refl[13] = 2f * d * ny; refl[14] = 2f * d * nz
         Mat4.mul(vpR, vp, refl)
         gl.bindFramebuffer(Gl.FRAMEBUFFER, reflFbo)
         gl.viewport(0, 0, reflW, reflH)
         gl.clearColor(0f, 0f, 0f, 1f); gl.clear(Gl.COLOR_BUFFER_BIT or Gl.DEPTH_BUFFER_BIT)
-        clipY = plane - (if (wet) 0.35f else 0.05f)
-        if (wet) drawObjects(world, vpR, MIRROR, 170f)
+        clip(nx, ny, nz, d - 0.05f)
+        if (wet) drawObjects(world, vpR, MIRROR, 110f)
         drawSolids(vpR, MIRROR, if (wet) 200f else 260f)
         drawPlantLayer(world, vpR, true)
         drawLand(vpR, MIRROR, false, true)
@@ -646,11 +676,11 @@ class Renderer(quality: Quality) {
             glows(world); batch.flush()
             gl.disable(Gl.BLEND); gl.depthMask(true)
         }
-        clipY = -1e6f
+        clip(0f, 0f, 0f, -1f)
         gl.activeTexture(5); gl.bindTexture(reflTex); gl.generateMipmap(); gl.activeTexture(7)
     }
 
-    private var clipY = -1e6f
+    private fun clip(x: Float, y: Float, z: Float, d: Float) { env.put(22, x, y, z, d); stamp++ }
 
     // ------------------------------------------------------------------ world layers
 
@@ -670,7 +700,7 @@ class Renderer(quality: Quality) {
 
     private fun drawLand(m: FloatArray, mode: Int, verge: Boolean, simple: Boolean) {
         use(pLand)
-        gl.uniformMatrix4(cur.u[U_VP], 1, m); u4(U_MODE, 1f, clipY, if (simple) 1f else 0f, 0f)
+        gl.uniformMatrix4(cur.u[U_VP], 1, m); u4(U_MODE, 1f, 0f, if (simple) 1f else 0f, 0f); u4(U_TINT, mesher.terrain.offX.toFloat(), mesher.terrain.offZ.toFloat(), 0f, 0f)
         for (c in chunks) {
             if (!live(c) || !visible((c.originX - camX).toFloat() + c.cx, (c.originZ - camZ).toFloat() + c.cz, 70f)) continue
             originMatrix(c.originX, c.originZ); gl.bindVertexArray(c.mesh.vao); elements(c.landFirst, c.landN)
@@ -684,7 +714,7 @@ class Renderer(quality: Quality) {
     private fun drawSolids(m: FloatArray, mode: Int, reach: Float = 1e6f) {
         use(if (mode == SHADOW) pSolidSh else pSolid)
         gl.uniformMatrix4(cur.u[U_VP], 1, m)
-        if (mode != SHADOW) { u4(U_MODE, 1f, clipY, if (mode == MIRROR) 1f else 0f, 0f); u4(U_TINT, 1f, 1f, 1f, EMIT) }
+        if (mode != SHADOW) { u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f); u4(U_TINT, 1f, 1f, 1f, EMIT) }
         for (c in chunks) {
             if (!live(c)) continue
             val x = (c.originX - camX).toFloat() + c.cx; val z = (c.originZ - camZ).toFloat() + c.cz
@@ -721,7 +751,7 @@ class Renderer(quality: Quality) {
         if (a2c) gl.enable(Gl.SAMPLE_ALPHA_TO_COVERAGE)
         val on = if (a2c) 1f else 0f; val simple = if (mirror) 1f else 0f
         gl.activeTexture(7); gl.bindTexture(tFoliage)
-        u4(U_CUT, 0.42f, on, simple, clipY)
+        u4(U_CUT, 0.42f, on, simple, 0f)
         u4(U_ORIGIN, 0f, 0f, 0f, 0f); u4(U_GRASS, 0f, SWAY, 0f, 0f)
         for (k in 0 until Flora.TREES) {
             // in reflections the reduced model is plenty
@@ -741,7 +771,7 @@ class Renderer(quality: Quality) {
         }
         // impostors
         gl.bindTexture(tImpostor)
-        u4(U_CUT, 0.40f, on, simple, clipY); u4(U_GRASS, 0f, SWAY, 0f, 0f)
+        u4(U_CUT, 0.40f, on, simple, 0f); u4(U_GRASS, 0f, SWAY, 0f, 0f)
         u4(U_ORIGIN, 0f, 0f, 0f, 1f)
         for (k in 0 until Flora.TREES) drawPlants(k + Flora.IMPOSTOR, treeVbo, treeAt[Flora.TREES * 2 + k], card[k].n)
         for (c in farChunks) {
@@ -815,7 +845,7 @@ class Renderer(quality: Quality) {
         use(if (mode == SHADOW) pSolidSh else pSolid)
         val shade = mode != SHADOW
         gl.uniformMatrix4(cur.u[U_VP], 1, m)
-        if (shade) u4(U_MODE, 1f, clipY, if (mode == MIRROR) 1f else 0f, 0f)
+        if (shade) u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f)
         gl.bindVertexArray(modelGpu.vao)
         val dd = minOf(reach, quality.drawDistance)
         val t = world.traffic
@@ -828,7 +858,7 @@ class Renderer(quality: Quality) {
             locate(world, o.s, o.x, 0f)
             if (shade && !visible(ox, oz, 5f)) continue
             val fade = if (mode == NONE) ss(quality.drawDistance, quality.drawDistance * 0.9f, ds) else 1f
-            if (shade) u4(U_MODE, fade, clipY, if (mode == MIRROR) 1f else 0f, 0f)
+            if (shade) u4(U_MODE, fade, 0f, if (mode == MIRROR) 1f else 0f, 0f)
             if (Kind.isVehicle(o.kind)) {
                 val body = bodyOf(o); val c = o.color * 3
                 if (shade) u4(U_TINT, Models.PAINT[c], Models.PAINT[c + 1], Models.PAINT[c + 2], EMIT)
@@ -843,7 +873,7 @@ class Renderer(quality: Quality) {
                 part(when (o.kind) { Kind.CONE -> Models.CONE; Kind.BARRIER -> Models.BARRIER; else -> Models.SIGN }, model)
             }
         }
-        if (shade) { u4(U_TINT, 1f, 1f, 1f, 0.9f - 0.45f * env.night); u4(U_MODE, 1f, clipY, if (mode == MIRROR) 1f else 0f, 0f) }
+        if (shade) { u4(U_TINT, 1f, 1f, 1f, 0.9f - 0.45f * env.night); u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f) }
         for (p in world.pickups) {
             if (!p.active) continue
             val ds = (p.s - world.s).toFloat()
@@ -859,16 +889,19 @@ class Renderer(quality: Quality) {
         val crashed = world.state == World.CRASHING || world.state == World.OVER
         if (shade) {
             val ghost = world.invuln > 0f && world.state == World.RUNNING
-            u4(U_MODE, if (ghost) 0.62f + 0.34f * sin(clock * 16f) else 1f, clipY, if (mode == MIRROR) 1f else 0f, 0f)
+            u4(U_MODE, if (ghost) 0.62f + 0.34f * sin(clock * 16f) else 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f)
             u4(U_TINT, 0.93f, 0.36f, 0.07f, EMIT)
         }
-        place(world.yaw * 1.5f + (if (crashed) world.spin else 0f), -world.steer * 0.038f + 0.002f * sin(clock * 31f) * world.speedNorm(), pitch, 1f, 1f, 1f)
+        place(carYaw(world) + (if (crashed) world.spin else 0f), -world.steer * 0.038f + 0.002f * sin(clock * 31f) * world.speedNorm(), pitch, 1f, 1f, 1f)
         part(Models.PLAYER, model)
         if (shade) { u4(U_TINT, 1f, 1f, 1f, 1.3f + 1.7f * env.lights + 5.5f * brakeGlow); part(Models.PLAYER_TAIL, model); u4(U_TINT, 1f, 1f, 1f, EMIT) }
         // wheels stay on the road while the body rolls and pitches
-        place(world.yaw * 1.5f + (if (crashed) world.spin else 0f), 0f, 0f, 1f, 1f, 1f)
+        place(carYaw(world) + (if (crashed) world.spin else 0f), 0f, 0f, 1f, 1f, 1f)
         wheels(Models.PLAYER, -wheelSpin, world.steer * 0.26f)
     }
+
+    /** Exaggerated for readability, but never more than a brisk lane change. */
+    private fun carYaw(world: World): Float { val y = world.yaw * 1.4f; return y / sqrt(1f + y * y * 16f) }
 
     private fun phase(rate: Float) = (clock * rate) % 1f
 
@@ -969,24 +1002,20 @@ class Renderer(quality: Quality) {
         }
         // player: tail bar, headlamp spill, nitro
         locate(world, world.s, world.x, 0f)
-        val yaw = world.yaw * 1.5f + (if (world.state == World.CRASHING || world.state == World.OVER) world.spin else 0f)
+        val yaw = carYaw(world) + (if (world.state == World.CRASHING || world.state == World.OVER) world.spin else 0f)
         val s = sin(yaw); val c = cos(yaw); val sh = sinH * c + cosH * s; cosH = cosH * c - sinH * s; sinH = sh
         val tl = 0.14f * g + 0.62f * brakeGlow
         glow(-0.62f, 0.73f, -2.02f, 0.62f, 1f, 0.09f, 0.05f, tl); glow(0.62f, 0.73f, -2.02f, 0.62f, 1f, 0.09f, 0.05f, tl)
         if (boost > 0.03f && world.state == World.RUNNING) {
             for (e in -1..1 step 2) {
-                val fl = 0.85f + 0.15f * sin(clock * 61f + e)
-                glow(e * 0.52f, 0.335f, -2.2f, 0.62f * fl, 0.28f, 0.55f, 1f, 0.95f * boost)
-                // flame: two crossed streaks along the exhaust
-                val x = ox + cosH * e * 0.52f; val y = oy + 0.335f; val z = oz + sinH * e * 0.52f
-                for (q in 0..2) {
-                    val len = (0.62f - q * 0.16f) * fl * boost; val wd = 0.17f - q * 0.045f; val back = -2.12f - len * 0.72f
-                    batch.sprite(Batch.STREAK)
-                    if (q == 0) batch.color(0.16f, 0.34f, 1f, 0.85f) else if (q == 1) batch.color(0.35f, 0.75f, 1f, 0.9f) else batch.color(1f, 1f, 1f, 0.95f)
-                    batch.quad(x + sinH * back, y + slope * back, z - cosH * back, cosH * wd * 2f, 0f, sinH * wd * 2f, sinH * len, slope * len, -cosH * len)
-                    batch.quad(x + sinH * back, y + slope * back, z - cosH * back, 0f, wd * 2f, 0f, sinH * len, slope * len, -cosH * len)
+                val fl = 0.86f + 0.09f * sin(clock * 61f + e) + 0.05f * sin(clock * 97f)
+                for (q in 0..7) {
+                    val t = q / 7f; val back = -2.10f - t * 1.05f * fl * boost
+                    val rad = (0.20f + 0.07f * sin(3.1f * t)) * (1f - 0.62f * t) * boost
+                    glow(e * 0.52f, 0.335f, back, rad * 1.9f, 0.10f + 0.10f * (1f - t), 0.36f, 1f, 0.55f * (1f - 0.6f * t) * boost)
+                    if (t < 0.6f) glow(e * 0.52f, 0.335f, back, rad * 0.85f, 0.75f, 0.90f, 1f, 0.8f * (1f - t * 1.4f) * boost)
                 }
-                batch.sprite(Batch.GLOW)
+                glow(e * 0.52f, 0.335f, -2.25f, 1.0f * fl, 0.12f, 0.36f, 1f, 0.38f * boost)
             }
         }
     }
@@ -1107,7 +1136,7 @@ class Renderer(quality: Quality) {
         gl.bindFramebuffer(Gl.FRAMEBUFFER, 0); gl.viewport(0, 0, outW, outH)
         use(pFinal); full(sceneTex); full(bloomTex[0], 8)
         val run = world.state == World.RUNNING
-        val blur = if (run) 0.050f * ss(0.25f, 1f, world.speedNorm()) + 0.085f * boost else 0f
+        val blur = if (run) 0.028f * ss(0.25f, 1f, world.speedNorm()) + 0.050f * boost else 0f
         u4(U_A, sx, sy, blur, outW.toFloat() / outH)
         u4(U_B, env.lift[0], env.lift[1], env.lift[2], env.sat); u4(U_C, env.gain[0], env.gain[1], env.gain[2], env.contrast)
         // sun on screen for the shafts
@@ -1126,14 +1155,14 @@ class Renderer(quality: Quality) {
 
     companion object {
         const val MAX_CHUNKS = 26
-        const val MAX_FAR = 15
+        const val MAX_FAR = 18
         private const val BLOOM = 5
         private const val MAX_RAIN = 320
         private const val SWAY = 0.22f
         private const val EMIT = 3.2f
         private const val NONE = 0; private const val SHADOW = 1; private const val MIRROR = 2
 
-        private val SAMPLERS = arrayOf("uNoise", "uDecal", "uRoadTex", "uGround", "uWater", "uRefl", "uShadow", "uTex", "uBloom")
+        private val SAMPLERS = arrayOf("uNoise", "uDecal", "uRoadTex", "uGround", "uWater", "uRefl", "uShadow", "uTex", "uBloom", "uMount")
         private val UNIFORMS = arrayOf("uF", "uVP", "uModel", "uTint", "uMode", "uShadowM", "uOrigin", "uGrass", "uCut", "uRay", "uA", "uB", "uC", "uD", "uE")
         private const val U_F = 0; private const val U_VP = 1; private const val U_MODEL = 2; private const val U_TINT = 3; private const val U_MODE = 4; private const val U_SHADOWM = 5
         private const val U_ORIGIN = 6; private const val U_GRASS = 7; private const val U_CUT = 8; private const val U_RAY = 9
