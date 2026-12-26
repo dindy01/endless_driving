@@ -190,7 +190,8 @@ Verified in this container:
   continue once per run, interstitial cadence, play with no ads, touch and tilt mapping, UI pictures.
 * Lint: 0 errors. Debug APK, minified release APK (unsigned) and AAB are built.
 * **On Android**: an Android 10 (x86-64) system image under full software emulation, Low preset: installs,
-  starts, menu, play, drive, coins, crash, game over, new best, retry. Pictures: `docs/screens/android_*.jpg`.
+  starts, menu, play, drive, coins, crash, game over, new best, retry. The minified
+  release build (signed with a debug key) was also started and driven there on the Medium preset. Pictures: `docs/screens/android_*.jpg`.
   With no trusted network the UMP consent request fails and the game carries on without ads, as intended.
 * The renderer passes a validating GL debug context (`-Dgldebug=1`) with no message on any preset.
 
@@ -206,7 +207,7 @@ Tests that were relaxed on purpose while tuning: "doing nothing survives" at the
 * No physical phone. **Frame rate is unknown**: software emulation runs at seconds per frame and says nothing
   about a GPU. Medium draws about 0.8 million triangles in 440 calls, which is a lot for a cheap phone. The
   governor is designed to cope, but it has never been tuned on hardware.
-* Medium and High have not been run on Android, only on the desktop driver.
+* High has not been run on Android, only on the desktop driver.
 * Haptics, tilt direction and feel, touch feel, real ads and the consent form.
 * Sound was checked by measurement (levels, spectrum, timing) and never by ear.
 
