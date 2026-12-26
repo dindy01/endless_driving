@@ -50,7 +50,7 @@ val TRAILER = listOf(
         cam = { t -> rig(3.3f - 1.6f * t, -1.75f, 0.42f, 7f, -0.35f, 0.6f, 62f, shake = 0.02f) }),
     Trailer.Shot("face", 48, 33, 28f, NIGHT, lane = floatArrayOf(0f, 0.75f, 0.45f, 0f), setup = { ignite(); meet(0.0f, 0, Kind.TRUCK, 6, 0.4f) },
         cam = { t -> rig(-7.2f + 3.0f * t, 0.7f, 0.42f, 0f, -0.2f, 0.75f, 40f, shake = 0.02f) }),
-    Trailer.Shot("gap", 48, 4, 44f, DAY, lane = floatArrayOf(0f, -0.72f, 0.02f, 0.72f, 0.62f, -0.7f), setup = { ignite(); meet(-0.18f, 1, Kind.VAN, 5, 0.4f); meet(0.46f, 0, Kind.TRUCK, 2, 0.4f); meet(1.1f, 1, Kind.CAR, 1, 0.4f) },
+    Trailer.Shot("gap", 48, 4, 45.5f, DAY, lane = floatArrayOf(0f, -0.72f, 0.02f, 0.72f, 0.62f, -0.7f), setup = { ignite(); meet(-0.18f, 1, Kind.VAN, 5, 0.4f); meet(0.46f, 0, Kind.TRUCK, 2, 0.4f); meet(1.1f, 1, Kind.CAR, 1, 0.4f) },
         cam = { t -> rig(9f, 0f, 10.5f - 2f * t, 7f, 0f, 0f, 48f, follow = 0.3f) }),
     Trailer.Shot("cut1", 24, 9, 12f, DUSK, lane = floatArrayOf(0f, L), setup = { ignite(); meet(0.16f, 1, Kind.CAR, 0, 0.4f) },
         cam = { t -> rig(-15f + 62f * t, -2.6f - world.x + L, 0.55f, 0f, 0f, 0.7f, 52f, shake = 0.02f) }),

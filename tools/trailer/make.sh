@@ -1,11 +1,11 @@
 #!/bin/bash
 # Renders both trailers from the game itself. Usage: TRAILER_WORK=/some/empty/dir tools/trailer/make.sh [preview]
 # Needs JDK 17, EGL (Mesa llvmpipe is enough), ffmpeg, node with playwright + chromium, python3 with numpy, scipy, numba, pillow.
-# The final quality takes about two hours on four cores; "preview" a few minutes.
+# The final quality takes several hours on four cores without a GPU; "preview" a few minutes.
 set -e
 cd "$(dirname "$0")/../.."; R=$PWD; T=$R/tools/trailer; W=${TRAILER_WORK:?set TRAILER_WORK}; export TRAILER_WORK=$W
 mkdir -p "$W"/{shots,snd,hud,titles_l,titles_v}
-if [ "$1" = preview ]; then EVERY=4 SUB=1 OPEN=1 DIV=2 CRF=20; else EVERY=1 SUB=8 OPEN=6 DIV=1 CRF=15; fi
+if [ "$1" = preview ]; then EVERY=4 SUB=1 OPEN=1 DIV=2 CRF=20; else EVERY=1 SUB=24 OPEN=12 DIV=1 CRF=15; fi
 CP=$(./gradlew -q :desktop:classes :desktop:printCp | tail -1); export EGL_PLATFORM=surfaceless
 SRC=desktop/src/main/kotlin/com/endlessdrive/desktop/TrailerShots.kt
 names() { grep -o 'Trailer.Shot("[^"]*"' $SRC | cut -d'"' -f2 | grep -v '^icon$' | grep $1 '^v_'; }
