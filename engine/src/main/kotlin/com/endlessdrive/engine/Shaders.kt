@@ -458,7 +458,7 @@ void main() {
   alb = mix(alb, lin(ACC[vAcc]) * (0.35 + 0.9 * t.r), t.b);
   float ao = vC.r;
   float d = dot(n, SUN);
-  float sh = uCut.z < 0.5 ? shadow(vP + SUN * 0.35, n) : 1.0;
+  float sh = uCut.z < 0.5 ? mix(0.22, 1.0, shadow(vP + SUN * 0.35, n)) : 1.0;   // leaves scatter light into their own shade
   float wrap = max((d + 0.30) / 1.30, 0.0);
   float through = pow(max(dot(v, SUN), 0.0), 3.0) * 0.9 + 0.12;
   vec3 L = SUNCOL * sh * (wrap * wrap * mix(0.5, 1.0, ao) + through * ao * (1.0 - t.b) * vec3(1.0, 1.0, 0.62) * 0.46)

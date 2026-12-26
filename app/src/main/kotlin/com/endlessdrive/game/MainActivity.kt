@@ -21,6 +21,7 @@ import com.endlessdrive.core.AdGate
 import com.endlessdrive.core.Ev
 import com.endlessdrive.core.World
 import com.endlessdrive.engine.Quality
+import com.endlessdrive.engine.Synth
 import com.endlessdrive.game.ads.Ads
 
 /**
@@ -65,7 +66,7 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
         ads = app.ads
         gate = app.adGate
         settings = Settings(this)
-        audio = Audio().apply { enabled = settings.sound }
+        audio = Audio().apply { synth.sound = settings.sound; synth.music = settings.music }
         haptics = Haptics(this).apply { enabled = settings.vibration }
 
         surface = findViewById(R.id.surface)
@@ -110,7 +111,7 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
     }
 
     private fun on(id: Int, action: () -> Unit) = findViewById<View>(id).setOnClickListener {
-        audio.play(Audio.CLICK)
+        audio.synth.play(Synth.CLICK)
         action()
     }
 
@@ -123,7 +124,8 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
             if (!tilt.available) Toast.makeText(this, R.string.no_tilt, Toast.LENGTH_SHORT).show()
             refreshSettings()
         }
-        on(R.id.btnSound) { settings.sound = !settings.sound; audio.enabled = settings.sound; refreshSettings() }
+        on(R.id.btnSound) { settings.sound = !settings.sound; audio.synth.sound = settings.sound; refreshSettings() }
+        on(R.id.btnMusic) { settings.music = !settings.music; audio.synth.music = settings.music; refreshSettings() }
         on(R.id.btnVibration) { settings.vibration = !settings.vibration; haptics.enabled = settings.vibration; haptics.light(); refreshSettings() }
         on(R.id.btnQuality) {
             settings.quality = (settings.quality + 1) % 3
@@ -157,7 +159,7 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
         hud.tiltMode = settings.tilt
         hud.active = s == Screen.PLAYING
         val playing = s == Screen.PLAYING
-        audio.engineOn = playing
+        audio.synth.driving = playing
         if (playing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (playing && settings.tilt && resumed) tilt.start() else tilt.stop()
@@ -179,6 +181,7 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
     private fun refreshSettings() {
         findViewById<Button>(R.id.btnControl).setText(if (settings.tilt) R.string.control_tilt else R.string.control_touch)
         findViewById<Button>(R.id.btnSound).setText(if (settings.sound) R.string.sound_on else R.string.sound_off)
+        findViewById<Button>(R.id.btnMusic).setText(if (settings.music) R.string.music_on else R.string.music_off)
         findViewById<Button>(R.id.btnVibration).setText(if (settings.vibration) R.string.vibration_on else R.string.vibration_off)
         findViewById<Button>(R.id.btnQuality).setText(
             when (settings.quality) { 0 -> R.string.quality_low; 2 -> R.string.quality_high; else -> R.string.quality_medium },
@@ -278,21 +281,17 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
     // ------------------------------------------------------------------ game thread callbacks
 
     override fun onGameEvents(events: Int, world: World) {
-        if (events and Ev.COIN != 0) audio.play(Audio.COIN, 0.8f)
-        if (events and Ev.SHIELD != 0) audio.play(Audio.SHIELD)
-        if (events and Ev.SHIELD_BREAK != 0) { audio.play(Audio.SHATTER); haptics.medium() }
-        if (events and Ev.NEAR_MISS != 0) { audio.play(Audio.WHOOSH); haptics.light() }
-        if (events and Ev.NITRO != 0) { audio.play(Audio.NITRO); haptics.light() }
-        if (events and Ev.CRASH != 0) { audio.play(Audio.CRASH); haptics.heavy() }
+        audio.synth.follow(world, events)
+        if (events and (Ev.NEAR_MISS or Ev.NITRO) != 0) haptics.light()
+        if (events and Ev.SHIELD_BREAK != 0) haptics.medium()
+        if (events and Ev.CRASH != 0) haptics.heavy()
         if (events and Ev.GAME_OVER != 0) main.post(gameOverTask)
     }
 
     override fun onFrame() {
         val w = controller.world
-        audio.engineSpeed = w.speedNorm()
-        audio.boosting = w.boosting
-        if (w.state != World.RUNNING) audio.engineOn = false
-        else if (screen == Screen.PLAYING && !controller.paused) audio.engineOn = true
+        audio.synth.follow(w, 0)
+        audio.synth.driving = w.state != World.ATTRACT && screen == Screen.PLAYING && !controller.paused
     }
 
     // ------------------------------------------------------------------ lifecycle

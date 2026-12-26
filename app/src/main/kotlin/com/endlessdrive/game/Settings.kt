@@ -19,6 +19,10 @@ class Settings(context: Context) {
         get() = sp.getBoolean("sound", true)
         set(v) = sp.edit().putBoolean("sound", v).apply()
 
+    var music: Boolean
+        get() = sp.getBoolean("music", true)
+        set(v) = sp.edit().putBoolean("music", v).apply()
+
     var vibration: Boolean
         get() = sp.getBoolean("vibration", true)
         set(v) = sp.edit().putBoolean("vibration", v).apply()

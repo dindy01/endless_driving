@@ -5,6 +5,7 @@ import com.endlessdrive.core.Kind
 import com.endlessdrive.core.World
 import com.endlessdrive.engine.Quality
 import com.endlessdrive.engine.Renderer
+import com.endlessdrive.engine.Synth
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengles.GLES30
 import java.awt.image.BufferedImage
@@ -16,6 +17,8 @@ import javax.imageio.ImageIO
  *
  *   shots DIR [scene,scene...]         PNG per scene
  *   seq DIR scene N                    N consecutive 60 Hz frames (flicker checks)
+ *   film OUT.mp4 scene seconds        60 fps video (needs ffmpeg)
+ *   sound OUT.wav seconds             the synthesised soundtrack of a full drive through all weathers
  *   perf                               CPU cost, allocations, draw calls, triangles, retry time
  *   look DIR scene name:back,lat,up,ahead,lat,up,fov ...   the same scene through a free camera
  * Options: -Dw= -Dh= -Dq=0|1|2 -Dseed=
@@ -44,6 +47,42 @@ class Driver {
         val drift = -Cfg.DRIFT_K * w.road.curvature(w.s) * w.speed * w.speed
         return ((target - w.x) * 0.8f - drift / 7f).coerceIn(-1f, 1f)
     }
+}
+
+/** Writes 16-bit stereo WAV. */
+class Wav(private val file: File) {
+    private val data = java.io.ByteArrayOutputStream()
+    private val block = ShortArray(4096)
+    private var owed = 0.0
+    /** Renders the sound of one simulated step. */
+    fun step(synth: Synth) {
+        owed += Synth.RATE * DT.toDouble(); val n = owed.toInt(); owed -= n
+        synth.render(block, n)
+        for (i in 0 until n * 2) { data.write(block[i].toInt() and 255); data.write(block[i].toInt() shr 8) }
+    }
+    fun close() {
+        val b = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put("RIFF".toByteArray()).putInt(36 + data.size()).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(2).putInt(Synth.RATE).putInt(Synth.RATE * 4).putShort(4).putShort(16)
+            .put("data".toByteArray()).putInt(data.size())
+        file.outputStream().use { it.write(b.array()); data.writeTo(it) }
+    }
+}
+
+private fun soundtrack(out: String, seconds: Float) {
+    val w = World(); val d = Driver(); val synth = Synth(); val wav = Wav(File(out))
+    w.enterAttract(SEED)
+    val t0 = System.nanoTime()
+    for (i in 0 until (seconds * 60).toInt()) {
+        val t = i / 60f
+        if (i == 240) w.startRun(SEED)
+        synth.driving = w.state != World.ATTRACT
+        w.update(DT, if (w.state == World.RUNNING) d.steer(w) else 0f, t in 20f..21.2f, t in 14f..14.1f || t in 30f..30.1f)
+        if (t in 36f..36.02f) w.forceEnvTime(3 * Cfg.ENV_PHASE_S + 30f)
+        if (w.state == World.OVER) w.revive()
+        synth.follow(w, w.events); wav.step(synth)
+    }
+    wav.close()
+    println("audio: %.1f%% of one desktop core".format((System.nanoTime() - t0) / 1e7 / seconds))
 }
 
 class Stage(w: Int, h: Int, quality: Quality) {
@@ -112,6 +151,11 @@ class Stage(w: Int, h: Int, quality: Quality) {
 
     private val buf = BufferUtils.createByteBuffer(w * h * 4)
     private val iw = w; private val ih = h
+    fun pixels(into: ByteArray) {
+        GLES30.glReadPixels(0, 0, iw, ih, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        buf.get(into).rewind()
+    }
+
     fun save(f: File) {
         GLES30.glReadPixels(0, 0, iw, ih, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
         val img = BufferedImage(iw, ih, BufferedImage.TYPE_INT_RGB)
@@ -128,6 +172,7 @@ class Stage(w: Int, h: Int, quality: Quality) {
 val SCENES = listOf("menu", "start", "day", "day2", "field", "town", "nitro", "brake", "dusk", "dusk2", "night", "night2", "rain", "rain2", "works", "cars", "crash")
 
 fun main(args: Array<String>) {
+    if (args.getOrNull(0) == "sound") { soundtrack(args[1], args[2].toFloat()); return }
     val st = Stage(W, H, QUALITY)
     when (args.getOrElse(0) { "shots" }) {
         "shots" -> for (s in args.getOrNull(2)?.split(",") ?: SCENES) {
@@ -137,6 +182,7 @@ fun main(args: Array<String>) {
         }
         "look" -> { st.scene(args[2]); for (a in args.drop(3)) { st.renderer.freeCamera = a.substringAfter(':').split(',').map { it.toFloat() }.toFloatArray(); repeat(2) { st.renderer.draw(st.world, 0f) }; st.save(File(args[1], a.substringBefore(':') + ".png")) } }
         "seq" -> { st.scene(args[2]); for (i in 0 until args[3].toInt()) { st.draw(1); st.save(File(args[1], "%s_%03d.png".format(args[2], i))) } }
+        "film" -> film(st, args[1], args[2], args[3].toFloat())
         "perf" -> perf(st)
     }
 }
@@ -156,4 +202,15 @@ private fun perf(st: Stage) {
         st.world.startRun(77L + it); st.world.update(DT, 0f, false, false); st.renderer.draw(st.world, DT); GLES30.glFinish()
         println("retry (new world, all chunks, first frame): %.0f ms".format((System.nanoTime() - r0) / 1e6))
     }
+}
+
+private fun film(st: Stage, out: String, scene: String, seconds: Float) {
+    val ff = ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${W}x$H", "-r", "60", "-i", "-",
+        "-vf", "vflip", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", out).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    val frame = ByteArray(W * H * 4)
+    st.scene(scene)
+    val t = System.nanoTime()
+    ff.outputStream.use { o -> repeat((seconds * 60).toInt()) { st.draw(1); st.pixels(frame); o.write(frame) } }
+    ff.waitFor()
+    println("%s: %.0f ms per frame".format(scene, (System.nanoTime() - t) / 1e6 / (seconds * 60)))
 }
