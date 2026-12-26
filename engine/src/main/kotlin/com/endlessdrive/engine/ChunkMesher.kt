@@ -535,6 +535,7 @@ class ChunkMesher(private val models: Models) {
                     val ss = base + js.coerceIn(0f, FAR_LENGTH.toFloat())
                     frame(road, ss, f)
                     val dx = jx / cos(f.heading)
+                    if (abs(dx) >= FAR_COLS[FAR_COLS.size - 1]) continue     // a sharp bend throws the far side off the grid
                     val x = f.x + dx
                     val y = terrain.height(x, f.z, ss, f.y, jx)
                     if (y < Terrain.LAKE_Y + 0.8f) continue

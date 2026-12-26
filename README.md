@@ -64,7 +64,7 @@ Other tasks:
 ```bash
 ./gradlew :app:assembleDebug          # just the debug APK
 ./gradlew :app:bundleRelease          # release AAB (unsigned)
-./gradlew :core:test                  # game-logic tests only (fast, no Android)
+./gradlew :core:test :engine:test      # game logic + renderer soak (fast, no Android)
 ./gradlew :app:testDebugUnitTest      # Robolectric flow/lifecycle/ads tests + UI screenshots
 ./gradlew :app:lintDebug              # report: app/build/reports/lint-results-debug.html
 ./gradlew :desktop:shots              # render real 3D frames to desktop/build/shots (Linux, Mesa EGL, no display needed)

@@ -27,6 +27,7 @@
     <string name="retry">Retry</string>
     <string name="continue_ad">Watch ad to continue</string>
     <string name="stats_fmt">%1$s km driven, %2$d coins\n%3$d near misses, best combo ×%4$d</string>
+    <string name="stats_calm_fmt">%1$s km driven, %2$d coins\nPass close to traffic for bonus points</string>
     <string name="no_browser">No browser available</string>
     <string name="no_tilt">No accelerometer on this device</string>
 </resources>

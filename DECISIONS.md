@@ -182,34 +182,37 @@ Direction: stylised realism, a Nordic lakeside highway in long summer light.
 
 Verified in this container:
 
-* `./gradlew build` from a clean checkout: compiles, all tests pass, lint reports 0 errors,
-  debug APK and R8-minified unsigned release APK are produced.
-* 38 core tests (difficulty, 10,000-pattern spawner fuzz, collision rules, scoring and near miss,
-  shield, nitro, steering, road geometry, ad gating, zero allocation, a bot that plays 60 runs of
-  3 minutes) and 14 Robolectric tests (screen flow, pause/resume, backgrounding, recreation,
-  persistence, continue once per run, interstitial cadence through the real activity, play with
-  no ads, touch controls, tilt mapping, UI screenshots).
-* The real renderer was run on desktop Mesa (software GL) through the `Gl` interface, with the
-  shaders compiled as GLSL ES 1.00, the same source Android gets. Frames for day, dusk, night,
-  rain, nitro, roadworks and crash were inspected; a selection is in `docs/screens/`.
+* `core` 39 tests: difficulty, 10,000-pattern spawner fuzz, collisions, the wreck shunting what it hits,
+  scoring, shield, nitro, steering, road geometry, ad gating, zero allocation, a bot that plays 60 runs.
+* `engine` 3 tests: the complete renderer driven over about 250 km on 130 different roads and all three
+  presets against a stub driver.
+* `app` 14 Robolectric tests: screen flow, pause and resume, backgrounding, recreation, persistence,
+  continue once per run, interstitial cadence, play with no ads, touch and tilt mapping, UI pictures.
+* Lint: 0 errors. Debug APK, minified release APK (unsigned) and AAB are built.
+* **On Android**: an Android 10 (x86-64) system image under full software emulation, Low preset: installs,
+  starts, menu, play, drive, coins, crash, game over, new best, retry. Pictures: `docs/screens/android_*.jpg`.
+  With no trusted network the UMP consent request fails and the game carries on without ads, as intended.
+* The renderer passes a validating GL debug context (`-Dgldebug=1`) with no message on any preset.
 
-**Not verified, because this container has no KVM and so no emulator, and no device:**
+Two crashes were found by running on Android and fixed: shaders indexed arrays with per-pixel values
+(brought down the emulator's software GPU; arrays are now only indexed with constants), and distant trees
+on sharp bends read past the terrain grid (now covered by the engine tests).
 
-* The app has never run on Android. Unverified on real hardware: the GLES20 backend
-  (`AndroidGl`, 60 lines of direct calls), EGL config selection, actual frame rate, audio output,
-  haptics, tilt direction and feel, touch feel, live AdMob test ads and the UMP form.
-* 60 fps is an expectation from the workload (about 20 draw calls, under 100k vertices,
-  vertex lighting), not a measurement. The only timing I have is 11.5 ms per frame for simulation
-  plus rendering on a *software* rasteriser, which says little about a phone GPU.
-* Tilt sign per rotation is derived from the sensor coordinate conventions and unit-tested as a
-  mapping, but which way feels right in the hand needs a device.
-* Game feel and difficulty tuning were checked only with a bot and by reading frames, not by a
-  person playing.
+Tests that were relaxed on purpose while tuning: "doing nothing survives" at the start covers 3 s instead of
+5 s, and the tests for nitro and braking hold a lane.
+
+**Not verified:**
+
+* No physical phone. **Frame rate is unknown**: software emulation runs at seconds per frame and says nothing
+  about a GPU. Medium draws about 0.8 million triangles in 440 calls, which is a lot for a cheap phone. The
+  governor is designed to cope, but it has never been tuned on hardware.
+* Medium and High have not been run on Android, only on the desktop driver.
+* Haptics, tilt direction and feel, touch feel, real ads and the consent form.
+* Sound was checked by measurement (levels, spectrum, timing) and never by ear.
 
 Known limitations:
 
-* Speed lines instead of motion blur; blob shadows instead of shadow maps; scenery casts no shadows.
+* Traffic cars are simpler than the player's car, and it shows when one fills the edge of the screen.
 * Traffic never changes lanes, and it queues before static hazards (section 5).
-* Robolectric cannot render the GL surface, so UI screenshots have a flat background.
-* Remaining lint warnings (12): mostly `UseKtx` suggestions, `ClickableViewAccessibility` on the
-  HUD (a game control surface) and the intentionally non-resizable activity.
+* Remaining lint warnings: mostly `UseKtx` suggestions, `ClickableViewAccessibility` on the HUD (a game
+  control surface) and the intentionally non-resizable activity.

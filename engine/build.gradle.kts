@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
-// Platform-independent renderer: talks to OpenGL ES 2.0 only through the small Gl interface,
-// so the same code runs on Android (GLES20) and on the desktop preview harness (LWJGL).
+// Platform-independent renderer: talks to OpenGL ES 3.0 only through the small Gl interface,
+// so the same code runs on Android (GLES30) and on the desktop preview harness (LWJGL).
 plugins {
     id("org.jetbrains.kotlin.jvm")
 }
@@ -23,5 +23,6 @@ dependencies {
 }
 
 tasks.test {
+    maxHeapSize = "1g"
     testLogging { events("passed", "failed", "skipped") }
 }
