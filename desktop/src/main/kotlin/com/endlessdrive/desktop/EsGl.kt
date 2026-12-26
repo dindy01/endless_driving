@@ -96,6 +96,9 @@ class EsGl : Gl {
 
     companion object {
         /** Creates an off-screen ES 3 context with a [w] x [h] default framebuffer and makes it current. */
+        /** -Dgldebug=1: a validating context that prints every driver complaint once. */
+        private val DEBUG = System.getProperty("gldebug") != null
+
         fun context(w: Int, h: Int) {
             MemoryStack.stackPush().use { st ->
                 // run with EGL_PLATFORM=surfaceless when there is no display server
@@ -108,10 +111,19 @@ class EsGl : Gl {
                 EGL10.eglChooseConfig(dpy, st.ints(EGL10.EGL_SURFACE_TYPE, EGL10.EGL_PBUFFER_BIT, EGL12.EGL_RENDERABLE_TYPE, EGL15.EGL_OPENGL_ES3_BIT,
                     EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_NONE), cfgs, n)
                 check(n[0] > 0) { "no EGL config" }
-                val ctx = EGL10.eglCreateContext(dpy, cfgs[0], 0L, st.ints(EGL15.EGL_CONTEXT_MAJOR_VERSION, 3, EGL15.EGL_CONTEXT_MINOR_VERSION, 0, EGL10.EGL_NONE))
+                val ctx = EGL10.eglCreateContext(dpy, cfgs[0], 0L, st.ints(EGL15.EGL_CONTEXT_MAJOR_VERSION, 3, EGL15.EGL_CONTEXT_MINOR_VERSION, 0, EGL15.EGL_CONTEXT_OPENGL_DEBUG, if (DEBUG) 1 else 0, EGL10.EGL_NONE))
                 val surf = EGL10.eglCreatePbufferSurface(dpy, cfgs[0], st.ints(EGL10.EGL_WIDTH, w, EGL10.EGL_HEIGHT, h, EGL10.EGL_NONE))
                 check(EGL10.eglMakeCurrent(dpy, surf, surf, ctx)) { "eglMakeCurrent failed" }
                 GLES.createCapabilities()
+                if (DEBUG) {
+                    org.lwjgl.opengles.GLES20.glEnable(org.lwjgl.opengles.GLES32.GL_DEBUG_OUTPUT); org.lwjgl.opengles.GLES20.glEnable(org.lwjgl.opengles.GLES32.GL_DEBUG_OUTPUT_SYNCHRONOUS)
+                    val seen = HashSet<String>()
+                    org.lwjgl.opengles.GLES32.glDebugMessageCallback({ src, type, id, sev, len, msg, _ ->
+                        val m = org.lwjgl.opengles.GLDebugMessageCallback.getMessage(len, msg)
+                        if (seen.add(m.take(60))) { println("GL debug [type ${type.toString(16)} severity ${sev.toString(16)}]: $m"); if (type == org.lwjgl.opengles.GLES32.GL_DEBUG_TYPE_ERROR) Throwable().printStackTrace(System.out) }
+                    }, 0L)
+                    org.lwjgl.opengles.GLES20.glEnable(0x1234); check(seen.isNotEmpty()) { "the debug callback is silent, so its silence means nothing" }; println("(the line above is the self-test)")
+                }
             }
         }
     }

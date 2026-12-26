@@ -73,16 +73,16 @@ vec4 finish(vec3 c) {
 uniform sampler2DShadow uShadow;
 uniform mat4 uShadowM[2];
 float tap(vec2 uv, float z) { return texture(uShadow, vec3(uv, z)); }
-float cascade(int i, vec3 q, float k) {
-  vec3 c = (uShadowM[i] * vec4(q, 1.0)).xyz;
+// Arrays are only ever indexed with constants: SwiftShader also executes reads for pixels that skip them.
+float cascade(vec3 c, float i, float k) {
   float m = max(abs(c.x), abs(c.y));
   if (m > 0.99) return 1.0;
-  vec2 uv = vec2((c.x * 0.5 + 0.5 + float(i)) * 0.5, c.y * 0.5 + 0.5);
+  vec2 uv = vec2((c.x * 0.5 + 0.5 + i) * 0.5, c.y * 0.5 + 0.5);
   vec2 t = vec2(SHK.x * 0.5, SHK.x) * k;
   float z = c.z * 0.5 + 0.5 - 0.0006;
   float s = tap(uv + t * vec2(-0.35, -1.0), z) + tap(uv + t * vec2(1.0, -0.35), z) + tap(uv + t * vec2(0.35, 1.0), z) + tap(uv + t * vec2(-1.0, 0.35), z);
   s *= 0.25;
-  return i == 1 ? mix(s, 1.0, smoothstep(0.55, 0.98, m)) : s;     // the far edge fades to full light, it never shows as a line
+  return i > 0.5 ? mix(s, 1.0, smoothstep(0.55, 0.98, m)) : s;     // the far edge fades to full light, it never shows as a line
 }
 float shadow(vec3 p, vec3 n) {
   if (SHK.w <= 0.0) return 1.0;
@@ -90,9 +90,13 @@ float shadow(vec3 p, vec3 n) {
   vec3 c = (uShadowM[0] * vec4(q, 1.0)).xyz;
   float w = smoothstep(0.78, 0.97, max(abs(c.x), abs(c.y)));
   float s = 0.0;
-  if (w < 1.0) s = cascade(0, q, 0.75) * (1.0 - w);
-  if (w > 0.0) s += cascade(1, p + n * 0.22, 0.7) * w;
+  if (w < 1.0) s = cascade(c, 0.0, 0.75) * (1.0 - w);
+  if (w > 0.0) s += cascade((uShadowM[1] * vec4(p + n * 0.22, 1.0)).xyz, 1.0, 0.7) * w;
   return mix(1.0, s, SHK.w);
+}
+float lamp(vec4 q, vec3 p, vec3 n) {
+  vec3 d = q.xyz - p; float r2 = max(dot(d, d), 1e-3);
+  return max(q.w, 0.0) / (1.0 + r2 * 0.030) * smoothstep(900.0, 200.0, r2) * (0.15 + 0.85 * max(dot(n, d * inversesqrt(r2)), 0.0));
 }
 vec3 locals(vec3 p, vec3 n) {
   vec3 l = vec3(0.0);
@@ -110,13 +114,8 @@ vec3 locals(vec3 p, vec3 n) {
       l += vec3(1.0, 0.93, 0.80) * HEADK * beam * (0.35 + 0.65 * max(dot(n, toL), 0.0));
     }
   }
-  if (NIGHT > 0.02) for (int k = 0; k < 6; k++) {
-    vec4 q = uF[LAMP0 + k];
-    if (q.w <= 0.0) continue;
-    vec3 d = q.xyz - p; float r2 = dot(d, d);
-    float a = 1.0 / (1.0 + r2 * 0.030) * smoothstep(900.0, 200.0, r2);
-    l += vec3(1.0, 0.70, 0.40) * q.w * a * (0.15 + 0.85 * max(dot(n, d * inversesqrt(r2)), 0.0));
-  }
+  if (NIGHT > 0.02) l += vec3(1.0, 0.70, 0.40) * (lamp(uF[LAMP0], p, n) + lamp(uF[LAMP0 + 1], p, n) + lamp(uF[LAMP0 + 2], p, n)
+    + lamp(uF[LAMP0 + 3], p, n) + lamp(uF[LAMP0 + 4], p, n) + lamp(uF[LAMP0 + 5], p, n));
   return l;
 }
 vec3 ambient(vec3 n) { return mix(GNDAMB, SKYAMB, n.y * 0.5 + 0.5); }
@@ -277,7 +276,7 @@ void main() {
   alb = mix(alb, 0.022, clamp(b.b * 1.2, 0.0, 1.0) * 0.55 * step(ax, 3.6) * smoothstep(80.0, 20.0, dist));
   // tar-sealed cracks wander across the lanes
   float ck = abs(texture(uRoadTex, vec2(x * 0.045 + 0.2, s * 0.021)).g - 0.5 + (b.r - 0.5) * 0.25);
-  alb = mix(alb, 0.030, smoothstep(0.012 + w * 0.12, 0.004, ck) * smoothstep(0.52, 0.60, b2.r) * 0.55 * step(ax, 3.3) * smoothstep(70.0, 15.0, dist));
+  alb = mix(alb, 0.030, smoothstep(0.012 + w * 0.12, 0.004, ck) * smoothstep(0.55, 0.66, b2.r) * 0.26 * step(ax, 3.3) * smoothstep(70.0, 15.0, dist));
   // construction joint along the centre
   alb *= 1.0 - 0.35 * band(x, 0.11, 0.012, w) * smoothstep(50.0, 10.0, dist);
   // shoulder: older, paler, gritty towards the rail
@@ -434,12 +433,26 @@ void main() {
 
     // ------------------------------------------------------------------ plants (instanced)
 
-    const val PLANT_VS = HEAD + SINK + """
+    /** Bark or blossom colour by kind. Comparisons, not an array: a per-pixel array index crashed SwiftShader. */
+    private const val ACCENT = """
+vec3 accent(int i) {
+  if (i == 0) return vec3(0.30, 0.225, 0.17);   // spruce bark
+  if (i == 1) return vec3(0.32, 0.25, 0.20);    // fir
+  if (i == 2) return vec3(0.74, 0.72, 0.68);    // birch
+  if (i == 3) return vec3(0.34, 0.27, 0.22);    // maple
+  if (i == 4) return vec3(0.50, 0.30, 0.78);    // lupin
+  if (i == 5) return vec3(0.93, 0.92, 0.88);    // daisy
+  if (i == 6) return vec3(0.95, 0.76, 0.18);    // buttercup
+  return vec3(0.80, 0.70, 0.42);                // seed heads
+}
+"""
+
+    const val PLANT_VS = HEAD + SINK + ACCENT + """
 in vec3 aPos; in vec3 aNormal; in vec2 aUv; in vec4 aColor; in vec4 aSurf;
 in vec4 iA; in vec4 iB; in vec4 iC;
 uniform mat4 uVP; uniform vec4 uOrigin;  // w = 1: camera-facing card
 uniform vec4 uGrass;                     // x = reach in metres (0 = tree), y = sway
-out vec3 vP; out vec3 vN; out vec2 vUv; out vec4 vC; out vec3 vT; out float vFade; flat out int vAcc; out float vRnd;
+out vec3 vP; out vec3 vN; out vec2 vUv; out vec4 vC; out vec3 vT; out float vFade; flat out int vAcc; out float vRnd; flat out vec3 vAccent;
 void main() {
   vec3 b = iA.xyz + uOrigin.xyz; b.y -= sink(b);
   float sc = iA.w;
@@ -465,7 +478,13 @@ void main() {
   float sw = aColor.g * uGrass.y * gust;
   p.x += sw * (sin(TIME * 2.1 + wp.x * 0.35 + wp.y * 0.21) * 0.7 + 0.5);
   p.z += sw * cos(TIME * 1.7 + wp.y * 0.31) * 0.6;
-  vP = b + p; vN = n; vUv = aUv; vC = aColor; vT = iB.rgb; vAcc = int(iC.w + 0.5);
+  vP = b + p; vN = n; vUv = aUv; vC = aColor; vT = iB.rgb; vAcc = int(iC.w + 0.5); vAccent = accent(vAcc);
+  float m = dot(iC.xy, iC.xy);
+  if (uOrigin.w > 0.5 && m < 0.9) {            // distant tree: take the light of the slope it stands on
+    vec3 g = vec3(iC.x, sqrt(0.81 - m), iC.y) / 0.9;
+    vN = normalize(n + (g - vec3(0.0, 1.0, 0.0)) * 1.3);
+    vT *= mix(0.62, 1.0, smoothstep(0.05, 0.50, dot(g, SUN)));
+  }
   vRnd = fract(iC.x * 13.7 + iC.y * 7.1 + iA.w * 3.3);
   gl_Position = uVP * vec4(vP, 1.0);
 }
@@ -481,10 +500,8 @@ vec4 leafTexel(vec2 uv, vec4 col) {
 """
 
     const val PLANT_FS = HEAD + LIB + LIGHT + PLANT_TEX + """
-in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec3 vT; in float vFade; flat in int vAcc; in float vRnd;
+in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec3 vT; in float vFade; flat in int vAcc; in float vRnd; flat in vec3 vAccent;
 out vec4 o;
-const vec3 ACC[8] = vec3[8](vec3(0.30, 0.225, 0.17), vec3(0.32, 0.25, 0.20), vec3(0.74, 0.72, 0.68), vec3(0.34, 0.27, 0.22),
-  vec3(0.50, 0.30, 0.78), vec3(0.93, 0.92, 0.88), vec3(0.95, 0.76, 0.18), vec3(0.80, 0.70, 0.42));
 void main() {
   if (vFade < 1.0) { float k = ign(gl_FragCoord.xy); if (vFade >= 0.0 ? k > vFade * 2.0 : k < -vFade * 2.0 - 1.0) discard; }   // the new level is complete before the old one leaves
   if (dot(vP, CLIP.xyz) < CLIP.w) discard;
@@ -499,7 +516,7 @@ void main() {
   vec3 base = lin(vT);
   vec3 tip = base * vec3(1.34, 1.30, 1.05) + vec3(0.006, 0.008, 0.0);
   vec3 alb = mix(base * 0.72, tip, t.g) * (0.25 + 1.45 * t.r);
-  alb = mix(alb, lin(ACC[vAcc]) * (0.35 + 0.9 * t.r), t.b);
+  alb = mix(alb, lin(vAccent) * (0.35 + 0.9 * t.r), t.b);
   float ao = vC.r;
   float d = dot(n, SUN);
   float sh = uCut.z < 0.5 ? mix(0.22, 1.0, shadow(vP + SUN * 0.35, n)) : 1.0;   // leaves scatter light into their own shade
@@ -515,7 +532,7 @@ void main() {
 
     /** Bakes a tree into the impostor atlas, keeping the same channel meaning as the foliage atlas. */
     const val BAKE_FS = HEAD + PLANT_TEX + """
-in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec3 vT; in float vFade; flat in int vAcc; in float vRnd;
+in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec3 vT; in float vFade; flat in int vAcc; in float vRnd; flat in vec3 vAccent;
 out vec4 o;
 void main() {
   vec4 t = leafTexel(vUv, vC);
@@ -532,7 +549,7 @@ void main() {}
 """
 
     const val PLANT_SHADOW_FS = HEAD + PLANT_TEX + """
-in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec3 vT; in float vFade; flat in int vAcc; in float vRnd;
+in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec3 vT; in float vFade; flat in int vAcc; in float vRnd; flat in vec3 vAccent;
 void main() { if (leafTexel(vUv, vC).a < 0.42) discard; }
 """
 

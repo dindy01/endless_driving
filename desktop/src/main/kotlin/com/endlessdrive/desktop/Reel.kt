@@ -50,7 +50,7 @@ class Reel(val world: World) {
             Part("dusk", 8f, 21, 58f, P + 32f, nitroAt = 5f),
             Part("night", 7f, 21, 74f, 2 * P + 34f),
             Part("rain", 7f, 21, 34f, 3 * P + 25f, brakeAt = 4.5f),
-            Part("crash", 5f, 21, 100f, 30f, crash = true),
+            Part("crash", 5f, 21, 106f, 30f, crash = true),
         )
         fun frames(i: Int) = (PARTS[i].seconds * 60 + 0.5f).toInt()
     }

@@ -6,6 +6,7 @@ import com.endlessdrive.core.Road
 import com.endlessdrive.core.RoadFrame
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -79,6 +80,7 @@ class ChunkMesher(private val models: Models) {
 
     // terrain vertex scratch
     private val gy = FloatArray(96 * 24); private val gx = FloatArray(96 * 24); private val gz = FloatArray(96 * 24)
+    private val farY = FloatArray(FAR_CELLS * 2)
     private val gw = IntArray(96 * 24); private val gs = IntArray(96 * 24)
 
     fun bind(road: Road, seed: Long) { terrain.bind(road, seed); this.seed = seed }
@@ -464,13 +466,17 @@ class ChunkMesher(private val models: Models) {
         add(chunk.trees, kind, hx, hy - 0.1f, hz, sc, 0.88f + 0.28f * w, w, v, yaw)
     }
 
-    private fun add(to: Instances, kind: Int, x: Float, y: Float, z: Float, sc: Float, ys: Float, w: Float, v: Float, yaw: Float) {
+    private fun add(to: Instances, kind: Int, x: Float, y: Float, z: Float, sc: Float, ys: Float, w: Float, v: Float, yaw: Float) =
+        put(to, kind, x, y, z, sc, ys, w, sin(yaw), cos(yaw))
+
+    /** [cx], [cz]: sine and cosine of the yaw, or for distant trees the ground normal (length < 0.95 tells them apart). */
+    private fun put(to: Instances, kind: Int, x: Float, y: Float, z: Float, sc: Float, ys: Float, w: Float, cx: Float, cz: Float) {
         val k = kind.coerceAtMost(4) * 6
         val t = w
         to.add(
             x, y, z, sc,
             LEAF[k] + (LEAF[k + 3] - LEAF[k]) * t, LEAF[k + 1] + (LEAF[k + 4] - LEAF[k + 1]) * t, LEAF[k + 2] + (LEAF[k + 5] - LEAF[k + 2]) * t, 1f,
-            sin(yaw), cos(yaw), ys, kind.coerceAtMost(3).toFloat(),
+            cx, cz, ys, kind.coerceAtMost(3).toFloat(),
         )
     }
 
@@ -510,6 +516,7 @@ class ChunkMesher(private val models: Models) {
                     if (a < 50f) gy[k] = y - 1.6f          // hidden under the detailed verge
                 }
             }
+            System.arraycopy(gy, 0, farY, if (side > 0) FAR_CELLS else 0, rows * nc)
             emitGrid(rows, nc, side > 0)
         }
         chunk.n = b.ni
@@ -538,8 +545,17 @@ class ChunkMesher(private val models: Models) {
                     if (u > terrain.treeDensity(x, rz0, sl)) continue
                     val conifer = 0.42f + 0.40f * terrain.forest + 0.25f * ss(20f, 90f, y)
                     val kind = if (v < conifer) (if (w < 0.6f) Flora.SPRUCE else Flora.FIR) else (if (w < 0.6f) Flora.BIRCH else Flora.MAPLE)
-                    // the coarse mesh sits a little below the true surface on convex slopes
-                    add(farKind[kind], kind, (x - ox).toFloat(), y - 0.5f, (rz0 - oz).toFloat(), (0.50f + 0.95f * g * g + 0.12f * v) * (1f + a * 0.0004f), 0.9f + 0.25f * u / 1f, g, v, 0f)
+                    // stand on the coarse mesh that is actually drawn, lit like the slope under them
+                    val along = js.coerceIn(0f, FAR_LENGTH - 0.01f) / (FAR_LENGTH / FAR_ROWS); val r0 = along.toInt(); val fr = along - r0
+                    val out = abs(dx); var c0 = 0; while (FAR_COLS[c0 + 1] < out) c0++
+                    val wide = FAR_COLS[c0 + 1] - FAR_COLS[c0]; val fc = (out - FAR_COLS[c0]) / wide
+                    val at = (if (side > 0f) FAR_CELLS else 0) + r0 * nc + c0
+                    val y00 = farY[at]; val y01 = farY[at + 1]; val y10 = farY[at + nc]; val y11 = farY[at + nc + 1]
+                    val gyAt = (y00 * (1 - fc) + y01 * fc) * (1 - fr) + (y10 * (1 - fc) + y11 * fc) * fr
+                    val nx = -((y01 - y00) * (1 - fr) + (y11 - y10) * fr) / wide * side
+                    val nz = ((y10 - y00) * (1 - fc) + (y11 - y01) * fc) / (FAR_LENGTH / FAR_ROWS)
+                    val nl = 0.9f / sqrt(nx * nx + nz * nz + 1f)
+                    put(farKind[kind], kind, (x - ox).toFloat(), min(y, gyAt) - 0.4f - a * 0.0015f, (rz0 - oz).toFloat(), (0.50f + 0.95f * g * g + 0.12f * v) * (1f + a * 0.0004f), 0.9f + 0.25f * u, g, nx * nl, nz * nl)
                 }
                 s += step
             }
@@ -568,6 +584,7 @@ class ChunkMesher(private val models: Models) {
         const val LENGTH = SAMPLES * 2f
         const val FAR_LENGTH = 256
         const val FAR_ROWS = 16
+        private const val FAR_CELLS = 17 * 64
         private val COLS = floatArrayOf(Cfg.RAIL_X + 0.12f, 6.8f, 7.8f, 9.2f, 11.2f, 14f, 17.5f, 21.5f, 26f, 31.5f, 38f, 46f, 55f, 64f, 64.5f)
         private val FAR_COLS = floatArrayOf(
             0f, 4f, 9f, 26f, 48f, 62f, 74f, 88f, 104f, 124f, 148f, 176f, 210f, 250f, 296f, 350f, 412f, 470f, 530f, 590f, 650f, 710f, 770f, 830f, 890f, 940f, 990f, 1050f, 1120f, 1190f, 1260f, 1330f,

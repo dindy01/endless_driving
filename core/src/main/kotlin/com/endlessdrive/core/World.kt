@@ -349,10 +349,25 @@ class World : ClusterListener {
         traffic.spawningEnabled = false
         traffic.update(dt, s, time)
         traffic.spawningEnabled = true
+        shunt()
         particles.update(dt)
         if (crashTimer >= Cfg.CRASH_DURATION) {
             state = OVER
             events = events or Ev.GAME_OVER
+        }
+    }
+
+    /** The sliding wreck pushes what it hits along, or aside when they are level, instead of passing through it. */
+    private fun shunt() {
+        for (i in 0 until traffic.count) {
+            val o = traffic.get(i)
+            if (!o.alive) continue
+            val ds = (o.s - s).toFloat()
+            val dx = o.x - x
+            // full body size here: the hit box used for crashing is deliberately a little smaller
+            if (abs(ds) >= o.halfL + Cfg.PLAYER_HALF_L || abs(dx) >= o.halfW + Cfg.PLAYER_HALF_W) continue
+            if (ds > o.halfL) o.s = s + o.halfL + Cfg.PLAYER_HALF_L
+            else o.x = x + (if (dx >= 0f) 1f else -1f) * (o.halfW + Cfg.PLAYER_HALF_W)
         }
     }
 

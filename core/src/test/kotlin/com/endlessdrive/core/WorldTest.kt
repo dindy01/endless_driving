@@ -53,6 +53,25 @@ class WorldTest {
     }
 
     @Test
+    fun wreckShuntsWhatItHitsInsteadOfPassingThrough() {
+        for (kind in intArrayOf(Kind.CAR, Kind.TRUCK, Kind.BARRIER)) for (lateral in floatArrayOf(0f, 1.2f, -1.2f)) {
+            val w = emptyWorld()
+            val o = w.traffic.placeForTest(kind, 1, w.s + 30.0, if (Kind.isVehicle(kind)) 9f else 0f)
+            o.x += lateral
+            var frames = 0
+            while (w.state == World.RUNNING && frames++ < 600) w.step(1)
+            assertEquals(World.CRASHING, w.state)
+            while (w.state == World.CRASHING) {
+                w.step(1)
+                val overlap = o.halfL + Cfg.PLAYER_HALF_L - abs((o.s - w.s).toFloat())
+                val side = o.halfW + Cfg.PLAYER_HALF_W - abs(o.x - w.x)
+                assertTrue("kind $kind inside the wreck by $overlap m", overlap < 0.05f || side < 0.05f)
+                assertTrue("still ahead of the wreck", o.s > w.s)
+            }
+        }
+    }
+
+    @Test
     fun hittingTrafficCrashesThenSlowMoThenGameOver() {
         val w = emptyWorld()
         w.traffic.placeForTest(Kind.CAR, 1, w.s + 30.0)

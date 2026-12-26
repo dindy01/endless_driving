@@ -11,12 +11,12 @@ Criteria: (a) build, test and package entirely from the CLI in this container, (
 
 | Option | CLI build here | 3D at 60 fps | Assets | AdMob | Verdict |
 |---|---|---|---|---|---|
-| **Native Kotlin + OpenGL ES 2.0** (custom renderer) | Yes: Gradle + SDK command-line tools. Logic tests on the JVM, UI tests on Robolectric. The renderer is plain Kotlin behind a small `Gl` interface, so it also runs on desktop Mesa for headless screenshots. | Yes: about 20 draw calls and under 100k vertices per frame, vertex-lit, one cheap fragment shader | All generated in code | First-party SDK, one 170-line wrapper | **Chosen** |
+| **Native Kotlin + OpenGL ES 3.0** (custom renderer) | Yes: Gradle + SDK command-line tools. Logic tests on the JVM, UI tests on Robolectric. The renderer is plain Kotlin behind a small `Gl` interface, so it also runs on desktop Mesa for headless screenshots. | Designed for it: three presets plus an automatic governor (section 6b); not measured on a phone | All generated in code | First-party SDK, one 170-line wrapper | **Chosen** |
 | Godot 4 | Not here: the editor binary and export templates are hosted on GitHub releases, which this container's network policy blocks (HTTP 403) | Yes | Procedural possible | Third-party plugin, version-coupled to the engine | Rejected |
 | Unity | No: needs a licensed editor and a GUI activation step | Yes | Yes | Official plugin | Rejected |
 
 Trade-off accepted with the chosen option: I had to write the renderer, and there is no scene
-editor. In return the APK is small (2.4 MB release), there is no engine start-up time, and every
+editor. In return the APK is small (14 MB release, of which about 9 MB are generated textures and the mountain map), there is no engine start-up time, and every
 line is testable.
 
 Versions: AGP 8.13.2, Gradle 8.14.3 (wrapper), Kotlin 2.2.21, compileSdk 36, targetSdk 35,
@@ -36,10 +36,10 @@ rotation) and handles configuration changes itself, so it is never recreated mid
 ```
 core    World (simulation), Road, Traffic (pool + spawner + AI), Difficulty, Collision, Combo,
         EnvCycle, ParticleSystem, AdGate. No Android, no rendering.
-engine  Renderer, ChunkMesher, Models, MeshBuilder, Batch, Mat4, Gl (interface), Quality.
+engine  Renderer, Shaders, Env, ChunkMesher, Terrain, Flora, Vehicles, Props, Batch, Synth, Gl (interface), Quality.
 app     GameSurface (GL thread: step + draw), GameController, HudView, MainActivity, Audio,
         Haptics, TiltInput, Settings, ads/.
-desktop LwjglGl + Shots (preview harness).
+desktop EsGl + Shots + Reel (preview harness, film script).
 ```
 
 * The player lives in road space: `s` = distance along the centreline, `x` = lateral offset.
@@ -47,19 +47,20 @@ desktop LwjglGl + Shots (preview harness).
   maps them onto the curved, hilly world. Curves still matter to gameplay: they push the car
   outwards (`drift = 0.085 * curvature * v^2`, capped at 1.2 m/s).
 * **Pooling / allocations**: traffic is a ring queue of 128 preallocated obstacles, pickups 64,
-  particles 256, road chunks 20 (each a reused vertex buffer), road centreline a 2048-sample ring.
+  particles 256, road chunks 26 and landscape slabs 18 (reused buffers), road centreline a 4096-sample ring.
   `World.update` is measured at **0 bytes over 60,000 frames** (`MiscCoreTest.updateDoesNotAllocate`).
-  Simulation + rendering together are measured at **1.7 bytes per frame** on the desktop harness
-  (that residue is inside LWJGL's driver calls, not game code). The HUD formats numbers into a
+  Simulation + rendering together average 8 bytes (Low) to 64 bytes (Medium) per frame on the desktop
+  harness; an allocation profile shows no per-frame source. The HUD formats numbers into a
   reused `char[]`.
-* **Streaming, no pop-in**: the world is built in 32 m chunks (road, markings, rails, terrain,
-  trees, buildings, lamps, signs in one mesh). A chunk is rebuilt when it is recycled to the far
-  end, at most one per frame, beyond the fog end, so it fades in. Geometry is a deterministic
-  function of (seed, chunk index), so it can be rebuilt after a GL context loss.
+* **Streaming, no pop-in**: near the road the world is built in 32 m chunks (road, verge, rails,
+  furniture, grass, trees); beyond that, 256 m landscape slabs reach 3.7 km. New land starts below the
+  horizon and rises slowly as you approach, so nothing appears or dissolves. Trees hand over between
+  three detail levels with an overlap. Geometry is a deterministic function of (seed, index), so it
+  can be rebuilt after a GL context loss.
 * **Precision**: the camera position is kept in doubles and everything sent to the GPU is
   camera-relative, so nothing jitters however far you drive.
-* **Parallax depth** is real 3D: bushes and rocks 7-13 m from the road, trees to 46 m, buildings
-  20-40 m, a low plain beyond, and two mountain silhouette layers at infinity.
+* **Parallax depth** is real 3D all the way: grass and flowers at the rail, forest, farms and
+  villages, a lake, wooded hills and an eroded mountain range.
 
 ## 4. Difficulty (all in `core/Difficulty.kt`, constants in `core/Cfg.kt`)
 
@@ -130,18 +131,29 @@ confirms the validator does reject walls and too-tight alternations.
 * **Coins** appear in the free lane next to clusters, which also teaches the correct line.
 * **Environment**: clear, dusk, night, light rain, 75 s each with 8 s cross-fades. Night has
   headlight beams on the road, light glows, tail lights, street lamps and lit windows.
-* **Visual speed**: FOV 50 to 63 degrees with speed, +8 on nitro; speed lines above about
-  140 km/h and during nitro. I implemented speed lines rather than true motion blur (the brief
-  allows either), because a blur pass costs a full-screen render target on mid-range GPUs.
-* **Shadows**: blob shadows under vehicles (medium), plus a second sun-offset soft layer (high).
-  Not shadow maps.
-* **Quality presets**: low / medium / high = draw distance 230 / 320 / 410 m, shadows off / blob /
-  blob + soft, particles 96 / 176 / 256, scenery density 45 / 75 / 100 %, render resolution
-  70 / 85 / 100 %.
-* **Retry** resets the pools in place and rebuilds all chunks: about 20 ms on the desktop harness.
-* **Audio**: one streaming `AudioTrack` fed by a mixer thread. Engine drone whose pitch and
-  volume follow speed, plus synthesised effects (coin, shield, shield break, crash, nitro,
-  near-miss whoosh, click). Any audio failure disables audio instead of crashing.
+* **Visual speed**: FOV widens with speed and more on nitro; the edges of the picture get a radial
+  motion blur during nitro and at high speed.
+* **Retry** resets the pools in place and rebuilds the world: 65-80 ms of CPU on the desktop harness.
+* **Audio** (`engine/Synth.kt`): one stereo stream, synthesised sample by sample. A geared V8 whose
+  pitch, load and shift dips follow the car; wind, tyre, rain and rumble-strip beds; one-shots (a run
+  of coins climbs a scale); and a generative synthwave score that gains drums while driving and
+  darkens at night. Music has its own switch. It costs under 2 % of a desktop core. Any audio failure
+  disables audio instead of crashing.
+
+## 6b. Picture
+
+Direction: stylised realism, a Nordic lakeside highway in long summer light.
+
+* **Frame**: two blended shadow cascades -> planar reflection (the lake, or the wet road in rain) ->
+  multisampled scene -> bloom -> grade, light shafts, speed blur, vignette.
+* **Mountains** come from an offline stream-power erosion simulation (`tools/make_mountains.py`), which
+  is what gives ridges and gullies their logic; noise-only versions looked fake and were thrown out.
+* **Cars** are parametric bodies with a clear-coat reflection of sky, horizon and tree line, glass with a
+  parallax interior, and individual number plates.
+* **Quality presets** scale draw distance, shadow and reflection resolution, multisampling, plant
+  density and render height. About 0.25 / 0.8 / 1.0 million triangles and 210 / 440 / 450 draw calls.
+  Default is Medium. A **governor** lowers the render resolution (down to 55 %) when frames run long, and
+  if that is not enough drops reflections and shortens shadow and tree detail.
 
 ## 7. Ads
 
@@ -163,7 +175,7 @@ confirms the validator does reject walls and too-tight alternations.
   preserved when possible and fully rebuilt when not.
 * After recreation or process death the app returns to the menu. An in-progress run is not
   restored: restoring a half-finished arcade run is low value and pausing covers the common case.
-* SharedPreferences: best score (saved the moment game over is shown), steering mode, sound,
+* SharedPreferences: best score (saved the moment game over is shown), steering mode, sound, music,
   vibration, graphics quality, lifetime run count.
 
 ## 9. What was verified, and what was not
