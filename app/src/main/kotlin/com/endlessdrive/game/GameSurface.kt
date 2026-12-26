@@ -37,8 +37,8 @@ class GameSurface(context: Context, attrs: AttributeSet?) : GLSurfaceView(contex
         this.quality = quality
         renderer.quality = quality
         if (!glEnabled) return
-        setEGLContextClientVersion(2)
-        setEGLConfigChooser(8, 8, 8, 0, 16, 0)
+        setEGLContextClientVersion(3)
+        setEGLConfigChooser(8, 8, 8, 0, 0, 0)   // depth and multisampling live in the renderer's own targets
         preserveEGLContextOnPause = true
         setRenderer(this)
         renderMode = RENDERMODE_CONTINUOUSLY
@@ -50,10 +50,11 @@ class GameSurface(context: Context, attrs: AttributeSet?) : GLSurfaceView(contex
         applyResolution(width, height)
     }
 
+    /** The display scales the last step: nobody can tell 1440p from 1080p at arm's length, but the GPU can. */
     private fun applyResolution(w: Int, h: Int) {
         if (w <= 0 || h <= 0) return
-        if (quality.resolutionScale >= 0.999f) holder.setSizeFromLayout()
-        else holder.setFixedSize((w * quality.resolutionScale).toInt(), (h * quality.resolutionScale).toInt())
+        val cap = maxOf(720, quality.maxHeight)
+        if (h <= cap) holder.setSizeFromLayout() else holder.setFixedSize(w * cap / h, cap)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

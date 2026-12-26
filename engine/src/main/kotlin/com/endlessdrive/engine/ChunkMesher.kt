@@ -4,314 +4,541 @@ import com.endlessdrive.core.Cfg
 import com.endlessdrive.core.Rng
 import com.endlessdrive.core.Road
 import com.endlessdrive.core.RoadFrame
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
-/** One streamed, recycled piece of world: road surface, markings, rails, terrain and scenery in a single mesh. */
+/** Growable list of instance records: x y z scale | r g b fade | sin cos yScale accent. */
+class Instances(cap: Int) {
+    var data = IntArray(cap * STRIDE); private set
+    var n = 0
+    fun add(x: Float, y: Float, z: Float, scale: Float, r: Float, g: Float, b: Float, fade: Float, sn: Float, cs: Float, ys: Float, accent: Float) {
+        if ((n + 1) * STRIDE > data.size) data = data.copyOf(data.size * 2)
+        var o = n * STRIDE; val d = data
+        d[o++] = x.toRawBits(); d[o++] = y.toRawBits(); d[o++] = z.toRawBits(); d[o++] = scale.toRawBits()
+        d[o++] = r.toRawBits(); d[o++] = g.toRawBits(); d[o++] = b.toRawBits(); d[o++] = fade.toRawBits()
+        d[o++] = sn.toRawBits(); d[o++] = cs.toRawBits(); d[o++] = ys.toRawBits(); d[o] = accent.toRawBits()
+        n++
+    }
+    fun f(i: Int, k: Int) = Float.fromBits(data[i * STRIDE + k])
+    companion object { const val STRIDE = 12 }
+}
+
+/** A recycled 32 m piece of road, verge, furniture and plants. */
 class Chunk {
     var index = Int.MIN_VALUE
     var generation = -1
-    var vbo = 0
-    var vertexCount = 0
-    var originX = 0.0
-    var originZ = 0.0
-    /** Street-lamp heads (chunk-local xyz) so the renderer can add glows at night. */
-    val lamps = FloatArray(MAX_LAMPS * 3)
-    var lampCount = 0
-
-    companion object {
-        const val MAX_LAMPS = 4
-    }
+    var originX = 0.0; var originZ = 0.0
+    /** Bounding circle (chunk-local) and height range, for culling. */
+    var cx = 0f; var cz = 0f; var midY = 0f
+    val mesh = GpuMesh()
+    // index ranges in [mesh]: road, verge, solid props
+    var roadN = 0; var landFirst = 0; var landN = 0; var solidFirst = 0; var solidN = 0
+    /** Trees and bushes (level of detail is chosen per frame on the CPU). */
+    val trees = Instances(96)
+    val treeKind = ByteArray(512)
+    /** Grass and flowers: static instance buffer, grouped by kind. */
+    val plants = GpuMesh()
+    val plantFirst = IntArray(4); val plantN = IntArray(4)
+    val lamps = FloatArray(6); var lampCount = 0
 }
 
+/** A recycled 256 m slab of landscape out to the mountains, with its far trees. */
+class FarChunk {
+    var index = Int.MIN_VALUE
+    var generation = -1
+    var originX = 0.0; var originZ = 0.0
+    val mesh = GpuMesh()
+    var n = 0
+    val trees = GpuMesh()
+    val treeFirst = IntArray(Flora.TREES); val treeN = IntArray(Flora.TREES)
+    val boats = FloatArray(4 * 4); var boatCount = 0
+}
+
+/** GL buffer names, filled in by the renderer. */
+class GpuMesh { var vbo = 0; var ibo = 0; var vao = 0; var vao2 = 0 }
+
 /**
- * Builds chunk geometry. Everything is a deterministic function of (road seed, chunk index), so a
- * chunk can be rebuilt identically at any time (e.g. after the GL context is lost).
+ * Builds chunk geometry. Everything is a deterministic function of (road, seed, chunk index), so a chunk
+ * can be rebuilt identically at any time (e.g. after the GL context is lost).
  */
-class ChunkMesher {
-    val builder = MeshBuilder(14000)
+class ChunkMesher(private val models: Models) {
+    val mesh = Mesh(30000, 60000)
+    val plantData = Instances(3000)
+    val terrain = Terrain()
+    private val byKind = Array(4) { Instances(900) }
+    private val farKind = Array(Flora.TREES) { Instances(500) }
     private val f = RoadFrame()
     private val rng = Rng(1)
     private val n = SAMPLES + 1
-    // per-sample centreline (chunk-local) and right vector
-    private val px = FloatArray(n)
-    private val py = FloatArray(n)
-    private val pz = FloatArray(n)
-    private val rx = FloatArray(n)
-    private val rz = FloatArray(n)
-    private var ox = 0.0
-    private var oz = 0.0
+    private val px = FloatArray(n); private val py = FloatArray(n); private val pz = FloatArray(n)
+    private val rx = FloatArray(n); private val rz = FloatArray(n)
+    private var ox = 0.0; private var oz = 0.0; private var s0 = 0.0
+    private var seed = 0L
 
-    fun build(road: Road, seed: Long, chunk: Chunk, index: Int, density: Float) {
-        val b = builder
+    // terrain vertex scratch
+    private val gy = FloatArray(64 * 32); private val gx = FloatArray(64 * 32); private val gz = FloatArray(64 * 32)
+    private val gw = IntArray(64 * 32); private val gs = IntArray(64 * 32)
+
+    fun bind(road: Road, seed: Long) { terrain.bind(road, seed); this.seed = seed }
+
+    // ------------------------------------------------------------------ near chunk
+
+    fun build(road: Road, chunk: Chunk, index: Int, q: Quality) {
+        val b = mesh
         b.reset()
-        val s0 = index * LENGTH.toDouble()
+        s0 = index * LENGTH.toDouble()
         road.frame(s0, f)
         ox = f.x; oz = f.z
-        chunk.originX = ox; chunk.originZ = oz
-        chunk.index = index
-        chunk.lampCount = 0
+        chunk.originX = ox; chunk.originZ = oz; chunk.index = index; chunk.lampCount = 0
         for (j in 0 until n) {
             road.frame(s0 + j * Road.STEP, f)
             px[j] = (f.x - ox).toFloat(); py[j] = f.y; pz[j] = (f.z - oz).toFloat()
             rx[j] = cos(f.heading); rz[j] = sin(f.heading)
         }
-        val biome = biomeOf(seed, index)
+        val mid = SAMPLES / 2
+        chunk.cx = px[mid]; chunk.cz = pz[mid]; chunk.midY = py[mid]
 
-        // ---- road surface: non-overlapping strips so nothing z-fights
-        val asphalt = 0x3b3d42
-        val asphalt2 = 0x37393e
-        val shoulder = if (biome == TOWN) 0x77736b else 0x857a66
-        for (j in 0 until SAMPLES) {
-            val gi = index * SAMPLES + j
-            strip(j, -Cfg.RAIL_X - 0.15f, -Cfg.ROAD_HALF, shoulder)
-            strip(j, -Cfg.ROAD_HALF, -Cfg.ROAD_HALF + 0.16f, 0xe9e9e4)
-            strip(j, -Cfg.ROAD_HALF + 0.16f, -1.75f, if (gi % 2 == 0) asphalt else asphalt2)
-            strip(j, -1.75f, -0.08f, if (gi % 2 == 0) asphalt2 else asphalt)
-            strip(j, -0.08f, 0.08f, if (gi % 5 < 2) 0xe9e9e4 else asphalt)
-            strip(j, 0.08f, 1.75f, if (gi % 2 == 0) asphalt else asphalt2)
-            strip(j, 1.75f, Cfg.ROAD_HALF - 0.16f, if (gi % 2 == 0) asphalt2 else asphalt)
-            strip(j, Cfg.ROAD_HALF - 0.16f, Cfg.ROAD_HALF, 0xe9e9e4)
-            strip(j, Cfg.ROAD_HALF, Cfg.RAIL_X + 0.15f, shoulder)
-        }
-
-        // ---- guard rails
-        val railX = Cfg.RAIL_X + 0.08f
-        for (side in intArrayOf(-1, 1)) {
-            for (j in 0 until SAMPLES) {
-                val ax = px[j] + rx[j] * railX * side; val az = pz[j] + rz[j] * railX * side
-                val bx = px[j + 1] + rx[j + 1] * railX * side; val bz = pz[j + 1] + rz[j + 1] * railX * side
-                b.color(0xb4b9c0)
-                b.quad(ax, py[j] + 0.42f, az, bx, py[j + 1] + 0.42f, bz, bx, py[j + 1] + 0.74f, bz, ax, py[j] + 0.74f, az, -rx[j] * side, 0.15f, -rz[j] * side)
-                b.color(0x8d9299)
-                b.quad(ax, py[j] + 0.74f, az, bx, py[j + 1] + 0.74f, bz,
-                    bx + rx[j + 1] * 0.1f * side, py[j + 1] + 0.74f, bz + rz[j + 1] * 0.1f * side,
-                    ax + rx[j] * 0.1f * side, py[j] + 0.74f, az + rz[j] * 0.1f * side, 0f, 1f, 0f)
-                if (j % 2 == 0) {
-                    b.color(0x6d7178)
-                    b.place(ax + rx[j] * 0.06f * side, py[j], az + rz[j] * 0.06f * side)
-                    b.box(0f, 0.36f, 0f, 0.05f, 0.36f, 0.05f)
-                    b.identity()
-                }
+        // ---- road ribbon: everything painted on it is done in the road shader from (lateral, along)
+        val e = Cfg.RAIL_X + 0.18f
+        val along = (s0 % 2560.0).toFloat()
+        for (j in 0 until n) {
+            val sl = slopeAt(j)
+            for (k in 0..2) {
+                val x = (k - 1) * e
+                val l = 1f / sqrt(1f + sl * sl)
+                // normal leans back along the slope
+                b.vert(px[j] + rx[j] * x, py[j], pz[j] + rz[j] * x, -sl * rz[j] * l, l, sl * rx[j] * l, x, along + j * 2f)
             }
         }
-
-        // ---- terrain
-        val g0 = grass(biome, 0)
-        val g1 = grass(biome, 1)
-        for (side in intArrayOf(-1, 1)) {
-            for (j in 0 until SAMPLES) {
-                val gi = index * SAMPLES + j
-                for (c in 0 until COLS.size - 1) {
-                    val xa = COLS[c] * side; val xb = COLS[c + 1] * side
-                    val col = if (c >= 4) g0 else if (((gi + c) * 7 + (if (side > 0) 3 else 0)) % 3 == 0) g1 else g0
-                    b.color(if (c == 0) shoulderDirt(biome) else col)
-                    val a0x = px[j] + rx[j] * xa; val a0z = pz[j] + rz[j] * xa
-                    val b0x = px[j] + rx[j] * xb; val b0z = pz[j] + rz[j] * xb
-                    val a1x = px[j + 1] + rx[j + 1] * xa; val a1z = pz[j + 1] + rz[j + 1] * xa
-                    val b1x = px[j + 1] + rx[j + 1] * xb; val b1z = pz[j + 1] + rz[j + 1] * xb
-                    b.quad(
-                        a0x, ground(py[j], a0x, a0z, COLS[c]), a0z, b0x, ground(py[j], b0x, b0z, COLS[c + 1]), b0z,
-                        b1x, ground(py[j + 1], b1x, b1z, COLS[c + 1]), b1z, a1x, ground(py[j + 1], a1x, a1z, COLS[c]), a1z,
-                        0f, 1f, 0f,
-                    )
-                }
-            }
+        for (j in 0 until SAMPLES) for (k in 0 until 2) {
+            val a = j * 3 + k
+            b.index(a, a + 1, a + 4); b.index(a, a + 4, a + 3)
         }
+        chunk.roadN = b.ni
 
-        // ---- scenery (deterministic per chunk)
+        // ---- verge
+        chunk.landFirst = b.ni
+        verge(road)
+        chunk.landN = b.ni - chunk.landFirst
+
+        // ---- rails and furniture
+        chunk.solidFirst = b.ni
+        rails()
         rng.setSeed(seed * 1000003L + index * 7919L + 17L)
-        scenery(chunk, index, biome, density)
+        chunk.trees.n = 0
+        for (k in byKind) k.n = 0
+        furniture(chunk, index)
+        chunk.solidN = b.ni - chunk.solidFirst
+        plants(chunk, q)
 
-        chunk.vertexCount = b.vertexCount
+        plantData.n = 0
+        for (k in 0 until 4) {
+            chunk.plantFirst[k] = plantData.n; chunk.plantN[k] = byKind[k].n
+            val src = byKind[k]
+            for (i in 0 until src.n) copy(src, i, plantData)
+        }
     }
 
-    private fun strip(j: Int, xa: Float, xb: Float, rgb: Int) {
-        val b = builder
-        b.color(rgb)
-        b.quad(
-            px[j] + rx[j] * xa, py[j], pz[j] + rz[j] * xa, px[j] + rx[j] * xb, py[j], pz[j] + rz[j] * xb,
-            px[j + 1] + rx[j + 1] * xb, py[j + 1], pz[j + 1] + rz[j + 1] * xb, px[j + 1] + rx[j + 1] * xa, py[j + 1], pz[j + 1] + rz[j + 1] * xa,
-            0f, 1f, 0f,
-        )
+    private fun copy(a: Instances, i: Int, b: Instances) =
+        b.add(a.f(i, 0), a.f(i, 1), a.f(i, 2), a.f(i, 3), a.f(i, 4), a.f(i, 5), a.f(i, 6), a.f(i, 7), a.f(i, 8), a.f(i, 9), a.f(i, 10), a.f(i, 11))
+
+    private fun slopeAt(j: Int): Float {
+        val a = if (j == 0) 0 else j - 1; val c = if (j == n - 1) j else j + 1
+        return (py[c] - py[a]) / ((c - a) * 2f)
     }
 
-    /**
-     * Terrain height at chunk-local (lx, lz), lateral distance [lat] from the road whose height there is [roadY].
-     * Near the road it follows the road; far away it becomes a world-space plain that is always
-     * below the lowest road, so terrain from one chunk can never bury another chunk's road.
-     */
-    private fun ground(roadY: Float, lx: Float, lz: Float, lat: Float): Float {
-        val wx = (lx + ox).toFloat(); val wz = (lz + oz).toFloat()
-        val plain = PLAIN_Y + 1.3f * sin(wx * 0.021f + 1.3f) * cos(wz * 0.017f) + 0.5f * sin(wx * 0.063f + wz * 0.051f)
-        if (lat <= Cfg.RAIL_X + 0.2f) return roadY - 0.02f
-        val near = roadY - 0.25f - (lat - Cfg.RAIL_X) * 0.12f + 0.35f * sin(wx * 0.19f) * sin(wz * 0.23f)
-        var t = (lat - 9f) / 45f
-        if (t < 0f) t = 0f
-        if (t > 1f) t = 1f
-        t = t * t * (3f - 2f * t)
-        val y = near + (plain - near) * t
-        return if (lat > 200f) y - 3f else y
+    private fun byte(f: Float) = (f.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+
+    /** Surface weights for the terrain shader. colour = forest floor, dry grass, gravel, rock; surface = snow, sand, tarmac, occlusion. */
+    private fun weights(slot: Int, slope: Float, a: Float, wx: Double, wz: Double) {
+        val t = terrain
+        val y = t.y
+        val n = t.noise(wx / 33.0, wz / 33.0)
+        val td = t.treeDensity(wx, wz, slope)
+        val rock = ss(0.62f, 0.95f, slope + 0.22f * (n - 0.5f)) + ss(230f, 420f, y) * 0.75f
+        val snow = ss(300f, 470f, y + 150f * (n - 0.5f)) * (1f - ss(0.9f, 1.5f, slope))
+        val sand = ss(Terrain.LAKE_Y + 1.1f, Terrain.LAKE_Y + 0.2f, y)
+        val gravel = 1f - ss(6.6f, 8.0f, a + 0.8f * (n - 0.5f))
+        val dry = (t.fields * 0.75f + 0.12f + 0.5f * (n - 0.5f)) * (1f - t.forest * 0.6f)
+        gw[slot] = byte(td) or (byte(dry) shl 8) or (byte(gravel) shl 16) or (byte(rock) shl 24)
+        gs[slot] = byte(snow) or (byte(sand) shl 8) or (0 shl 16) or (255 shl 24)
     }
 
-    private fun groundAt(j: Int, lat: Float, side: Int): Float {
-        val x = px[j] + rx[j] * lat * side; val z = pz[j] + rz[j] * lat * side
-        return ground(py[j], x, z, lat)
+    private fun ss(a: Float, b: Float, x: Float): Float { val t = ((x - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
+
+    private fun verge(road: Road) {
+        val rows = SAMPLES / 2 + 1
+        val nc = COLS.size
+        for (side in intArrayOf(-1, 1)) {
+            for (r in 0 until rows) {
+                val j = r * 2
+                for (c in 0 until nc) {
+                    val lat = COLS[c] * side
+                    val x = px[j] + rx[j] * lat; val z = pz[j] + rz[j] * lat
+                    val k = r * nc + c
+                    gx[k] = x; gz[k] = z
+                    // close to the road use the exact lateral distance; further out the world-space one, so both meshes agree
+                    val near = terrain.height(x + ox, z + oz, s0 + j * 2.0, py[j], lat)
+                    gy[k] = if (COLS[c] < 10f) near else {
+                        val w = ss(10f, 24f, COLS[c])
+                        val g = terrain.heightAt(x + ox, z + oz, s0 + j * 2.0 - lat * 0.0)
+                        near + (g - near) * w
+                    }
+                    if (c == nc - 1) gy[k] -= 5f       // skirt hides the seam with the far landscape
+                    val sl = if (c == 0) 0f else abs(gy[k] - gy[k - 1]) / (COLS[c] - COLS[c - 1])
+                    weights(k, if (c == nc - 1) 0f else sl, COLS[c], x + ox, z + oz)
+                }
+            }
+            emitGrid(rows, nc, side > 0)
+        }
     }
 
-    private fun scenery(chunk: Chunk, index: Int, biome: Int, density: Float) {
-        val b = builder
-        // street lamps: alternate sides every other chunk in towns, sparser elsewhere
-        val lampEvery = if (biome == TOWN) 1 else 3
-        if (index % lampEvery == 0) {
-            val side = if ((index / lampEvery) % 2 == 0) 1 else -1
-            val j = 4
-            val lat = Cfg.RAIL_X + 0.7f
-            val x = px[j] + rx[j] * lat * side; val z = pz[j] + rz[j] * lat * side
-            val yaw = -heading(j) + (if (side > 0) 3.1415927f else 0f)
-            b.place(x, py[j] - 0.3f, z, yaw)
-            b.color(0x565b63)
-            b.box(0f, 3.6f, 0f, 0.09f, 3.6f, 0.09f)
-            b.box(1.1f, 7.1f, 0f, 1.2f, 0.07f, 0.07f)
-            b.color(0xffefb0, 3)
-            b.box(2.0f, 7.0f, 0f, 0.35f, 0.07f, 0.16f)
-            b.identity()
-            if (chunk.lampCount < Chunk.MAX_LAMPS) {
-                // lamp head position: local +x of the lamp maps towards the road
-                val hx = x - rx[j] * 2.0f * side; val hz = z - rz[j] * 2.0f * side
-                val o = chunk.lampCount * 3
-                chunk.lamps[o] = hx; chunk.lamps[o + 1] = py[j] + 6.65f; chunk.lamps[o + 2] = hz
-                chunk.lampCount++
-            }
+    /** Turns the scratch grid into vertices with smooth normals. */
+    private fun emitGrid(rows: Int, nc: Int, flip: Boolean) {
+        val b = mesh
+        val base = b.nv
+        for (r in 0 until rows) for (c in 0 until nc) {
+            val k = r * nc + c
+            val l = if (c > 0) k - 1 else k; val h = if (c < nc - 1) k + 1 else k
+            val u = if (r > 0) k - nc else k; val d = if (r < rows - 1) k + nc else k
+            val ax = gx[h] - gx[l]; val ay = gy[h] - gy[l]; val az = gz[h] - gz[l]
+            val bx = gx[d] - gx[u]; val by = gy[d] - gy[u]; val bz = gz[d] - gz[u]
+            var nx = ay * bz - az * by; var ny = az * bx - ax * bz; var nz = ax * by - ay * bx
+            val s = (if (ny < 0) -1f else 1f) / sqrt(nx * nx + ny * ny + nz * nz + 1e-12f)
+            nx *= s; ny *= s; nz *= s
+            b.raw(gx[k], gy[k], gz[k], nx, ny, nz, 0f, 0f, gw[k], gs[k])
         }
-        // roadside sign now and then
-        if (rng.chance(0.3f)) {
-            val side = if (rng.chance(0.5f)) 1 else -1
-            val j = 9
-            val lat = Cfg.RAIL_X + 1.1f
-            b.place(px[j] + rx[j] * lat * side, py[j] - 0.3f, pz[j] + rz[j] * lat * side, -heading(j))
-            b.color(0x6a6f77)
-            b.box(0f, 1.4f, 0f, 0.05f, 1.4f, 0.05f)
-            if (rng.chance(0.5f)) {
-                b.color(0xd8261c); b.disc(0f, 2.9f, 0.06f, 0.5f, 0.02f, 10)
-                b.color(0xf7f7f2); b.disc(0f, 2.9f, 0.09f, 0.37f, 0.01f, 10)
-            } else {
-                b.color(0x1f5fbf); b.box(0f, 2.9f, 0.06f, 0.6f, 0.42f, 0.02f)
-                b.color(0xf7f7f2); b.box(0f, 2.9f, 0.09f, 0.45f, 0.06f, 0.01f)
-            }
-            b.identity()
+        for (r in 0 until rows - 1) for (c in 0 until nc - 1) {
+            val a = base + r * nc + c
+            if (flip) { b.index(a, a + 1, a + nc + 1); b.index(a, a + nc + 1, a + nc) } else { b.index(a, a + nc + 1, a + 1); b.index(a, a + nc, a + nc + 1) }
         }
-        // billboard in open country
-        if (biome == FIELDS && rng.chance(0.22f)) {
-            val side = if (rng.chance(0.5f)) 1 else -1
-            val j = 6
-            val lat = 15f
-            b.place(px[j] + rx[j] * lat * side, groundAt(j, lat, side) - 0.3f, pz[j] + rz[j] * lat * side, -heading(j) + side * 0.35f)
-            b.color(0x5b5148)
-            b.box(-2.2f, 2.2f, 0f, 0.12f, 2.2f, 0.12f); b.box(2.2f, 2.2f, 0f, 0.12f, 2.2f, 0.12f)
-            b.color(0xf2efe6); b.box(0f, 5.3f, 0f, 3.4f, 1.5f, 0.1f)
-            val c = BILLBOARD[rng.nextInt(BILLBOARD.size)]
-            b.color(c); b.box(0f, 5.3f, 0.12f, 3.1f, 1.25f, 0.02f)
-            b.color(0xfff6d8); b.box(-0.9f, 5.5f, 0.15f, 1.6f, 0.22f, 0.01f); b.box(-1.5f, 4.9f, 0.15f, 1.0f, 0.12f, 0.01f)
-            b.disc(2.0f, 5.3f, 0.15f, 0.7f, 0.01f, 8)
-            b.identity()
-        }
+    }
 
-        val trees = ((if (biome == FOREST) 22 else if (biome == FIELDS) 5 else 7) * density + 0.5f).toInt()
-        for (k in 0 until trees) {
-            val side = if (rng.chance(0.5f)) 1 else -1
-            val j = rng.nextInt(SAMPLES)
-            val lat = if (biome == FOREST) rng.range(9.5f, 46f) else rng.range(10f, 44f)
-            val x = px[j] + rx[j] * lat * side; val z = pz[j] + rz[j] * lat * side
-            val y = groundAt(j, lat, side) - 0.35f
-            val sc = rng.range(0.8f, 1.5f)
-            b.place(x, y, z, rng.range(0f, 6.28f), sc, sc * rng.range(0.9f, 1.25f))
-            if (biome == FOREST && rng.chance(0.75f) || rng.chance(0.3f)) pine() else roundTree()
-            b.identity()
-        }
-        // bushes and rocks close to the road for near-field parallax
-        val small = (7 * density + 0.5f).toInt()
-        for (k in 0 until small) {
-            val side = if (rng.chance(0.5f)) 1 else -1
-            val j = rng.nextInt(SAMPLES)
-            val lat = rng.range(7.3f, 13f)
-            val x = px[j] + rx[j] * lat * side; val z = pz[j] + rz[j] * lat * side
-            b.place(x, groundAt(j, lat, side) - 0.1f, z, rng.range(0f, 6.28f), rng.range(0.6f, 1.3f))
-            if (rng.chance(0.4f)) {
-                b.color(0x7d7f84); b.cone(0f, 0f, 0f, 0.6f, 0.5f, 0.3f, 5); b.color(0x8d8f94); b.cone(0f, 0.5f, 0f, 0.3f, 0.62f, 0f, 5)
-            } else {
-                b.color(if (biome == FIELDS) 0x8f9a3a else 0x3f7a35); b.cone(0f, 0f, 0f, 0.75f, 0.45f, 0.6f, 6); b.cone(0f, 0.45f, 0f, 0.6f, 0.95f, 0f, 6)
+    /** W-beam guard rail, both sides, with posts every 4 m and marker posts every 32 m. */
+    private fun rails() {
+        val b = mesh
+        val x0 = Cfg.RAIL_X + 0.05f
+        b.color(0xa3a9ad); b.surface(0.62f, 0.42f)
+        for (side in intArrayOf(-1, 1)) {
+            for (face in 0..1) {
+                val base = b.nv
+                val np = RAIL_Y.size
+                for (j in 0 until n) for (k in 0 until np) {
+                    val off = RAIL_O[k] - (if (face == 1) -0.006f else 0f)
+                    val x = (x0 + off) * side
+                    val a = if (k == 0) 0 else k - 1; val c = if (k == np - 1) k else k + 1
+                    val dy = RAIL_Y[c] - RAIL_Y[a]; val dox = RAIL_O[c] - RAIL_O[a]
+                    val l = 1f / sqrt(dy * dy + dox * dox)
+                    val s = if (face == 0) -1f else 1f
+                    val nl = s * dy * l * side; val nyy = -s * dox * l * -1f
+                    b.surface(0.62f, 0.42f, 0f, if (face == 0) 0.75f + 0.25f * k / (np - 1) else 0.45f)
+                    b.vert(px[j] + rx[j] * x, py[j] + RAIL_Y[k], pz[j] + rz[j] * x, rx[j] * nl, nyy, rz[j] * nl)
+                }
+                for (j in 0 until SAMPLES) for (k in 0 until np - 1) {
+                    val a = base + j * np + k
+                    b.index(a, a + np, a + np + 1); b.index(a, a + np + 1, a + 1)
+                }
             }
-            b.identity()
-        }
-        if (biome == FIELDS) {
-            val bales = (3 * density + 0.5f).toInt()
-            for (k in 0 until bales) {
-                val side = if (rng.chance(0.5f)) 1 else -1
-                val j = rng.nextInt(SAMPLES)
-                val lat = rng.range(14f, 42f)
-                b.place(px[j] + rx[j] * lat * side, groundAt(j, lat, side) - 0.1f, pz[j] + rz[j] * lat * side, rng.range(0f, 6.28f))
-                b.color(0xd9b44a); b.cone(0f, 0f, 0f, 1.0f, 1.3f, 1.0f, 8); b.color(0xe6c860); b.cone(0f, 1.3f, 0f, 1.0f, 1.32f, 0f, 8)
-                b.identity()
-            }
-        }
-        if (biome == TOWN) {
-            val count = (3 * density + 1.2f).toInt()
-            for (k in 0 until count) {
-                val side = if (k % 2 == 0) 1 else -1
-                val j = 2 + ((k / 2) * 7 + rng.nextInt(3)) % (SAMPLES - 3)
-                val w = rng.range(4.5f, 7f); val d = rng.range(4.5f, 6.5f)
-                val h = rng.range(6f, 19f)
-                val lat = rng.range(17f, 31f) + d
-                val x = px[j] + rx[j] * lat * side; val z = pz[j] + rz[j] * lat * side
-                val base = groundAt(j, lat, side) - 1.5f
-                // local +z faces the road
-                b.place(x, base, z, -heading(j) + (if (side > 0) -1.5707964f else 1.5707964f))
-                building(w, d, h + 1.5f)
-                b.identity()
-            }
+            for (j in 0 until SAMPLES step 2) at(Models.RAIL_POST, j, x0 * side, 0f, if (side > 0) 0f else 3.1415927f)
+            at(Models.MARKER, 6, (Cfg.RAIL_X + 0.75f) * side, -0.12f, 0f)
         }
     }
 
     private fun heading(j: Int): Float = kotlin.math.atan2(rz[j], rx[j])
 
-    private fun pine() {
-        val b = builder
-        b.color(0x5a4028); b.cone(0f, 0f, 0f, 0.22f, 1.6f, 0.16f, 5)
-        b.color(0x2e6b3a); b.cone(0f, 1.2f, 0f, 1.7f, 3.3f, 0.5f, 6)
-        b.color(0x357a40); b.cone(0f, 2.8f, 0f, 1.3f, 4.8f, 0.3f, 6, 0.5f)
-        b.color(0x3f8a48); b.cone(0f, 4.3f, 0f, 0.9f, 6.3f, 0f, 6)
+    /** Places a model at lateral [lat]; yaw 0 faces the oncoming driver. */
+    private fun at(id: Int, j: Int, lat: Float, dy: Float, yaw: Float, scale: Float = 1f, tr: Float = 1f, tg: Float = 1f, tb: Float = 1f) {
+        mesh.place(px[j] + rx[j] * lat, py[j] + dy, pz[j] + rz[j] * lat, yaw - heading(j), scale, scale)
+        put(id, tr, tg, tb)
     }
 
-    private fun roundTree() {
-        val b = builder
-        b.color(0x644a30); b.cone(0f, 0f, 0f, 0.26f, 2.2f, 0.18f, 5)
-        b.color(0x4c9440); b.cone(0f, 1.8f, 0f, 0.9f, 3.2f, 1.9f, 6)
-        b.color(0x5aa64a); b.cone(0f, 3.2f, 0f, 1.9f, 4.6f, 1.3f, 6, 0.4f)
-        b.color(0x6ab555); b.cone(0f, 4.6f, 0f, 1.3f, 5.4f, 0f, 6)
+    private fun put(id: Int, tr: Float = 1f, tg: Float = 1f, tb: Float = 1f) {
+        mesh.append(models.mesh, models.firstV[id], models.countV[id], models.first[id], models.count[id], tr, tg, tb)
+        mesh.identity()
     }
 
-    private fun building(w: Float, d: Float, h: Float) {
-        val b = builder
-        val wall = WALLS[rng.nextInt(WALLS.size)]
-        b.color(wall)
-        b.box(0f, h * 0.5f, 0f, w, h * 0.5f, d)
-        b.color(0x4a4d55)
-        b.box(0f, h + 0.15f, 0f, w + 0.15f, 0.15f, d + 0.15f)
-        if (rng.chance(0.5f)) b.box(w * 0.3f, h + 0.9f, 0f, 1.0f, 0.6f, 1.0f)
-        // windows on the face towards the road (+z) and on both ends
-        val floors = ((h - 2f) / 3f).toInt()
-        val cols = (w / 1.6f).toInt()
-        for (fl in 0 until floors) {
-            val y = 2.6f + fl * 3f
-            for (c in 0 until cols) {
-                val x = -w + (c + 0.5f) * (2f * w / cols)
-                if (rng.chance(0.55f)) b.color(0xffd98a, 3) else b.color(0x232a36)
-                b.box(x, y, d + 0.03f, 0.45f, 0.65f, 0.02f)
+    private var hy = 0f; private var hs = 0f; private var hx = 0f; private var hz = 0f
+    /** Ground height and slope at lateral [lat] beside sample [j] (fractional). */
+    private fun ground(j: Float, lat: Float) {
+        val i = j.toInt().coerceIn(0, SAMPLES - 1); val t = j - i
+        val cx = px[i] + (px[i + 1] - px[i]) * t; val cz = pz[i] + (pz[i + 1] - pz[i]) * t
+        val ax = rx[i] + (rx[i + 1] - rx[i]) * t; val az = rz[i] + (rz[i + 1] - rz[i]) * t
+        hx = cx + ax * lat; hz = cz + az * lat
+        val ss = s0 + j * 2.0
+        val a = abs(lat)
+        val sg = if (lat < 0) -1f else 1f
+        if (a < 24f) {
+            val ry = py[i] + (py[i + 1] - py[i]) * t
+            val near = terrain.height(hx + ox, hz + oz, ss, ry, lat)
+            if (a < 10f) { hy = near; hs = 0.06f; return }
+            val g = terrain.heightAt(hx + ox, hz + oz, ss)
+            hy = near + (g - near) * ss(10f, 24f, a)
+        } else hy = terrain.heightAt(hx + ox, hz + oz, ss)
+        val y2 = terrain.heightAt(hx + ax * sg * 2.0 + ox, hz + az * sg * 2.0 + oz, ss)
+        hs = abs(y2 - hy) / 2f
+        terrain.heightAt(hx + ox, hz + oz, ss)
+    }
+
+    private fun lakeHere(j: Int): Boolean {
+        val s = terrain.lakeSide
+        terrain.height(px[j] + rx[j] * 60.0 * s + ox, pz[j] + rz[j] * 60.0 * s + oz, s0 + j * 2.0, py[j], 60f * s)
+        return terrain.lake > 0.5f
+    }
+
+    private fun furniture(chunk: Chunk, index: Int) {
+        terrain.height(ox, oz, s0 + 16.0, py[8], 0f)
+        val town = terrain.town; val fields = terrain.fields
+        // street lamps: every other chunk in villages, now and then elsewhere
+        if (if (town > 0.5f) index % 2 == 0 else index % 9 == 0) {
+            val side = if (town > 0.5f) (if ((index / 2) % 2 == 0) 1f else -1f) else 1f
+            at(Models.LAMP, 4, (Cfg.RAIL_X + 0.62f) * side, -0.2f, if (side > 0) 3.1415927f else 0f)
+            val lx = (Cfg.RAIL_X + 0.62f - 2.35f) * side
+            chunk.lamps[0] = px[4] + rx[4] * lx; chunk.lamps[1] = py[4] + 7.68f; chunk.lamps[2] = pz[4] + rz[4] * lx
+            chunk.lampCount = 1
+        }
+        // signs
+        if (index > 4 && index % 23 == 11) at(Models.GANTRY, 8, 0f, 0f, 0f)
+        else if (rng.chance(0.22f)) {
+            val id = when (rng.nextInt(5)) { 0, 1 -> Models.SPEED_SIGN; 2 -> Models.SCENIC_SIGN; 3 -> Models.PARK_SIGN; else -> Models.CURVE_SIGN }
+            at(id, 10, Cfg.RAIL_X + 1.35f, -0.25f, -0.06f)
+        }
+        val lakeSide = terrain.lakeSide
+        val lakeNow = lakeHere(8)
+        if (town > 0.5f) {
+            for (side in floatArrayOf(-1f, 1f)) {
+                val water = side == lakeSide && lakeNow
+                val rows = if (water) 1 else 2
+                for (r in 0 until rows) {
+                    if (rng.chance(if (r == 0) 0.16f else 0.35f)) continue
+                    val j = 5f + rng.range(0f, 6f)
+                    val lat = (if (r == 0) (if (water) 15.5f else rng.range(17.5f, 22f)) else rng.range(35f, 43f)) * side
+                    ground(j, lat)
+                    if (hy < Terrain.LAKE_Y + 1.3f || hs > 0.5f) continue
+                    val k = rng.nextInt(WALLS.size / 3) * 3
+                    val id = if (water) (if (rng.chance(0.6f)) Models.BOATHOUSE else Models.HOUSE_A)
+                        else if (r == 1 && index % 7 == 3) Models.CHURCH else if (rng.chance(0.55f)) Models.HOUSE_A else Models.HOUSE_B
+                    val yaw = -heading(j.toInt()) + (if (side > 0) -1.5707964f else 1.5707964f) + rng.range(-0.18f, 0.18f)
+                    mesh.place(hx, hy + (if (hs > 0.15f) 0.45f else 0.15f), hz, yaw + if (rng.chance(0.3f)) 1.5707964f * side else 0f)
+                    val white = id == Models.CHURCH
+                    put(id, if (white) 0.93f else WALLS[k], if (white) 0.92f else WALLS[k + 1], if (white) 0.88f else WALLS[k + 2])
+                }
             }
-            for (e in intArrayOf(-1, 1)) {
-                if (rng.chance(0.5f)) b.color(0xffe2a0, 3) else b.color(0x232a36)
-                b.box(e * (w + 0.03f), y, 0f, 0.02f, 0.65f, d * 0.5f)
+        } else if (fields > 0.5f) {
+            val side = -lakeSide
+            if (rng.chance(0.16f)) {
+                ground(8f, 44f * side)
+                if (hs < 0.4f && hy > Terrain.LAKE_Y + 1.5f) { mesh.place(hx, hy + 0.3f, hz, rng.range(-0.5f, 0.5f) - heading(8) + 1.3f); put(Models.BARN, 0.55f, 0.13f, 0.10f) }
+            }
+            for (sd in floatArrayOf(-1f, 1f)) {
+                if (sd == lakeSide && lakeNow) continue
+                for (q in 0 until 4) { // fence follows the ground, 8 m per piece
+                    val j = q * 4 + 2
+                    ground(j.toFloat(), 12.5f * sd); val x = hx; val z = hz; val y = hy
+                    mesh.place(x, y, z, -heading(j), 1f, 1f); put(Models.FENCE)
+                }
+                for (q in 0 until 3) if (rng.chance(0.42f)) {
+                    ground(rng.range(0f, 15.9f), rng.range(17f, 48f) * sd)
+                    if (hs < 0.35f) { mesh.place(hx, hy - 0.05f, hz, rng.range(0f, 6.28f)); put(Models.BALE) }
+                }
+            }
+        }
+        if (index > 6 && town < 0.3f && rng.chance(0.07f)) {
+            val side = if (rng.chance(0.5f)) 1f else -1f
+            ground(8f, 13.5f * side)
+            if (hs < 0.4f && hy > Terrain.LAKE_Y + 1.5f) { mesh.place(hx, hy - 0.25f, hz, -heading(8) - side * 0.28f); put(Models.BOARD_A + rng.nextInt(3)) }
+        }
+        // boulders, more by the water
+        val rocks = rng.nextInt(4) + (if (lakeNow) 5 else 0)
+        for (k in 0 until rocks) {
+            val sd = if (lakeNow && k > 2) lakeSide else if (rng.chance(0.5f)) 1f else -1f
+            val lat = if (lakeNow && k > 2) rng.range(17f, 42f) else rng.range(8.2f, 40f)
+            ground(rng.range(0f, 15.9f), lat * sd)
+            if (hy < Terrain.LAKE_Y - 1.2f) continue
+            val sc = rng.range(0.25f, 1f).let { it * it } * 1.7f + 0.25f
+            mesh.place(hx, hy - sc * 0.22f, hz, rng.range(0f, 6.28f), sc, sc * rng.range(0.7f, 1.05f))
+            put(if (rng.chance(0.5f)) Models.ROCK_A else Models.ROCK_B)
+        }
+    }
+
+    private fun plants(chunk: Chunk, q: Quality) {
+        // ---- trees on a jittered grid, thinned by the terrain's density field
+        val step = 5.6f / sqrt(q.scenery)
+        var a = 9.4f
+        while (a < 60f) {
+            var s = rng.range(0f, step)
+            while (s < 32f) {
+                for (side in floatArrayOf(-1f, 1f)) {
+                    val lat = (a + rng.range(-0.45f, 0.45f) * step) * side
+                    val j = ((s + rng.range(-0.4f, 0.4f) * step) / 2f).coerceIn(0f, 15.99f)
+                    val u = rng.nextFloat(); val v = rng.nextFloat(); val w = rng.nextFloat(); val yaw = rng.range(0f, 6.28f)
+                    if (abs(lat) < 9f || chunk.trees.n >= chunk.treeKind.size) continue
+                    ground(j, lat)
+                    var d = terrain.treeDensity(hx + ox, hz + oz, hs)
+                    if (abs(lat) < 15f) d *= 0.55f                              // keep the verge open
+                    if (terrain.town > 0.5f && abs(lat) < 46f) d *= 0.35f
+                    if (terrain.fields > 0.5f && abs(lat) < 50f) d *= 0.4f
+                    if (u > d) { if (u < d + 0.10f && hy > Terrain.LAKE_Y + 0.8f && abs(lat) > 9.5f) tree(chunk, Flora.BUSH, v, w, yaw); continue }
+                    val conifer = 0.30f + 0.62f * terrain.forest
+                    val edge = if (hy < Terrain.LAKE_Y + 5f) 0.25f else 0f
+                    val kind = if (v < conifer - edge) (if (w < 0.62f) Flora.SPRUCE else Flora.FIR) else (if (w < 0.62f) Flora.BIRCH else Flora.MAPLE)
+                    tree(chunk, kind, rng.nextFloat(), rng.nextFloat(), yaw)
+                }
+                s += step
+            }
+            a += step
+        }
+        // ---- grass: dense at the verge, thinning outwards
+        if (q.grass <= 0f) return
+        val area = 1700 * q.grass
+        for (k in 0 until area.toInt()) {
+            val side = if (rng.chance(0.5f)) 1f else -1f
+            val t = rng.nextFloat()
+            val lat = 6.5f + 21f * t * (0.35f + 0.65f * t)
+            val j = rng.range(0f, 15.99f)
+            val v = rng.nextFloat(); val w = rng.nextFloat(); val yaw = rng.range(0f, 6.28f)
+            groundFast(j, lat * side)
+            if (hy < Terrain.LAKE_Y + 0.5f) continue
+            val clump = terrain.noise((hx + ox) / 5.0, (hz + oz) / 5.0)
+            if (lat < 7.4f && w > 0.25f) continue
+            val fl = terrain.noise((hx + ox) / 17.0 + 90, (hz + oz) / 17.0)
+            val kind = if (fl > 0.62f && v < 0.42f && lat > 7.6f) 2
+                else if (terrain.forest > 0.5f && lat > 12f && v < 0.30f) 3
+                else if (v < 0.22f + 0.38f * terrain.fields) 1 else 0
+            val sc = (0.55f + 0.75f * clump) * (0.8f + 0.4f * w) * (if (terrain.town > 0.5f && lat > 8f) 0.6f else 1f)
+            val dry = terrain.fields * 0.75f + 0.12f
+            val shade = 0.85f + 0.3f * w
+            // same greens as the ground they grow from; flowers pick a drift colour
+            val accent = if (kind == 2) (if (terrain.noise((hx + ox) / 60.0, 5.0) > 0.5f) 4f else if (w < 0.6f) 5f else 6f) else 7f
+            byKind[kind].add(hx, hy - 0.04f, hz, sc, (0.36f + 0.24f * dry) * shade, (0.47f + 0.05f * dry) * shade, (0.20f + 0.05f * dry) * shade, 1f, sin(yaw), cos(yaw), 0.85f + 0.5f * v, accent)
+        }
+    }
+
+    /** Verge height without slope (grass only). */
+    private fun groundFast(j: Float, lat: Float) {
+        val i = j.toInt().coerceIn(0, SAMPLES - 1); val t = j - i
+        val ax = rx[i] + (rx[i + 1] - rx[i]) * t; val az = rz[i] + (rz[i + 1] - rz[i]) * t
+        hx = px[i] + (px[i + 1] - px[i]) * t + ax * lat; hz = pz[i] + (pz[i + 1] - pz[i]) * t + az * lat
+        // interpolate exactly like the verge mesh does, so blades never float or sink
+        val r = (j / 2f).toInt().coerceIn(0, SAMPLES / 2 - 1) * 2; val u = (j - r) / 2f
+        val al = abs(lat); val sg = if (lat < 0) -1f else 1f
+        var c = 0; while (c < COLS.size - 2 && COLS[c + 1] < al) c++
+        val w = (al - COLS[c]) / (COLS[c + 1] - COLS[c])
+        val p00 = vergeY(r, COLS[c] * sg); val p01 = vergeY(r, COLS[c + 1] * sg); val p10 = vergeY(r + 2, COLS[c] * sg); val p11 = vergeY(r + 2, COLS[c + 1] * sg)
+        hy = (p00 * (1 - w) + p01 * w) * (1 - u) + (p10 * (1 - w) + p11 * w) * u
+    }
+
+    // tiny cache of verge vertex heights: grass asks for the same corners over and over
+    private val vy = FloatArray(17 * 32); private val vyKey = LongArray(17 * 32) { Long.MIN_VALUE }
+    private fun vergeY(j: Int, lat: Float): Float {
+        var c = 0; while (COLS[c] != abs(lat)) c++
+        val slot = j * 32 + c * 2 + (if (lat > 0) 1 else 0)
+        val key = java.lang.Double.doubleToRawLongBits(s0) * 31 + seed
+        if (vyKey[slot] != key) {
+            val x = px[j] + rx[j] * lat; val z = pz[j] + rz[j] * lat
+            val near = terrain.height(x + ox, z + oz, s0 + j * 2.0, py[j], lat)
+            vy[slot] = if (abs(lat) < 10f) near else near + (terrain.heightAt(x + ox, z + oz, s0 + j * 2.0) - near) * ss(10f, 24f, abs(lat))
+            vyKey[slot] = key
+        }
+        return vy[slot]
+    }
+
+    private fun tree(chunk: Chunk, kind: Int, v: Float, w: Float, yaw: Float) {
+        val i = chunk.trees.n
+        chunk.treeKind[i] = kind.toByte()
+        val sc = if (kind == Flora.BUSH) 0.7f + 0.9f * v * v else 0.62f + 0.62f * v
+        add(chunk.trees, kind, hx, hy - 0.1f, hz, sc, 0.88f + 0.28f * w, w, v, yaw)
+    }
+
+    private fun add(to: Instances, kind: Int, x: Float, y: Float, z: Float, sc: Float, ys: Float, w: Float, v: Float, yaw: Float) {
+        val k = kind.coerceAtMost(4) * 6
+        val t = w
+        to.add(
+            x, y, z, sc,
+            LEAF[k] + (LEAF[k + 3] - LEAF[k]) * t, LEAF[k + 1] + (LEAF[k + 4] - LEAF[k + 1]) * t, LEAF[k + 2] + (LEAF[k + 5] - LEAF[k + 2]) * t, 1f,
+            sin(yaw), cos(yaw), ys, kind.coerceAtMost(3).toFloat(),
+        )
+    }
+
+    // ------------------------------------------------------------------ far landscape
+
+    fun buildFar(road: Road, chunk: FarChunk, index: Int, q: Quality) {
+        val b = mesh
+        b.reset()
+        val base = index * FAR_LENGTH.toDouble()
+        road.frame(base, f)
+        ox = f.x; oz = f.z
+        chunk.originX = ox; chunk.originZ = oz; chunk.index = index
+        val rows = FAR_ROWS + 1; val nc = FAR_COLS.size
+        for (side in intArrayOf(-1, 1)) {
+            for (r in 0 until rows) {
+                val s = base + r * (FAR_LENGTH / FAR_ROWS).toDouble()
+                road.frame(s, f)
+                val cx = f.x; val cz = f.z; val ry = f.y; val ch = cos(f.heading)
+                for (c in 0 until nc) {
+                    val k = r * nc + c
+                    val dx = FAR_COLS[c] * side
+                    val d = dx * ch
+                    val y = terrain.height(cx + dx, cz, s, ry, d)
+                    gx[k] = (cx + dx - ox).toFloat(); gz[k] = (cz - oz).toFloat()
+                    gy[k] = y
+                    val a = abs(d)
+                    val sl = if (c == 0) 0f else abs(gy[k] - gy[k - 1]) / (FAR_COLS[c] - FAR_COLS[c - 1])
+                    weights(k, sl, a, cx + dx, cz)
+                    if (a < 5f) gs[k] = gs[k] or (255 shl 16)
+                    if (a < 50f) gy[k] = y - 1.6f          // hidden under the detailed verge
+                }
+            }
+            emitGrid(rows, nc, side > 0)
+        }
+        chunk.n = b.ni
+
+        // ---- trees beyond the verge: impostors, spacing grows with distance
+        rng.setSeed(seed * 7368787L + index * 104729L)
+        for (k in farKind) k.n = 0
+        var a = 60f
+        while (a < 1000f) {
+            val step = (7.4f + a * 0.021f) / sqrt(q.scenery)
+            var s = 0f
+            while (s < FAR_LENGTH) {
+                for (side in floatArrayOf(-1f, 1f)) {
+                    val jx = (a + rng.range(-0.45f, 0.45f) * step) * side; val js = s + rng.range(-0.45f, 0.45f) * step
+                    val u = rng.nextFloat(); val v = rng.nextFloat(); val w = rng.nextFloat(); val g = rng.nextFloat()
+                    val ss = base + js.coerceIn(0f, FAR_LENGTH.toFloat())
+                    road.frame(ss, f)
+                    val dx = jx / cos(f.heading)
+                    val x = f.x + dx
+                    val y = terrain.height(x, f.z, ss, f.y, jx)
+                    if (y < Terrain.LAKE_Y + 0.8f) continue
+                    val rz0 = f.z; val ry0 = f.y
+                    val y2 = terrain.height(x + 6.0 * side, rz0, ss, ry0, jx + 6f * side)
+                    val sl = abs(y2 - y) / 6f
+                    terrain.height(x, rz0, ss, ry0, jx)
+                    if (u > terrain.treeDensity(x, rz0, sl)) continue
+                    val conifer = 0.42f + 0.40f * terrain.forest + 0.25f * ss(20f, 90f, y)
+                    val kind = if (v < conifer) (if (w < 0.6f) Flora.SPRUCE else Flora.FIR) else (if (w < 0.6f) Flora.BIRCH else Flora.MAPLE)
+                    // the coarse mesh sits a little below the true surface on convex slopes
+                    add(farKind[kind], kind, (x - ox).toFloat(), y - 0.5f, (rz0 - oz).toFloat(), (0.66f + 0.6f * g) * (1f + a * 0.0004f), 0.9f + 0.25f * u / 1f, g, v, 0f)
+                }
+                s += step
+            }
+            a += step
+        }
+        plantData.n = 0
+        for (k in 0 until Flora.TREES) {
+            chunk.treeFirst[k] = plantData.n; chunk.treeN[k] = farKind[k].n
+            for (i in 0 until farKind[k].n) copy(farKind[k], i, plantData)
+        }
+        // ---- a sail or two
+        chunk.boatCount = 0
+        for (k in 0 until 3) {
+            val s = base + rng.range(20f, 236f); val d = rng.range(110f, 420f) * terrain.lakeSide; val yaw = rng.range(0f, 6.28f); val go = rng.chance(0.5f)
+            road.frame(s, f)
+            val x = f.x + d / cos(f.heading)
+            if (go && terrain.height(x, f.z, s, f.y, d) < Terrain.LAKE_Y - 2.5f && chunk.boatCount < 4) {
+                val o = chunk.boatCount++ * 4
+                chunk.boats[o] = (x - ox).toFloat(); chunk.boats[o + 1] = (f.z - oz).toFloat(); chunk.boats[o + 2] = yaw; chunk.boats[o + 3] = 0.9f + 0.3f * rng.nextFloat()
             }
         }
     }
@@ -319,30 +546,28 @@ class ChunkMesher {
     companion object {
         const val SAMPLES = 16
         const val LENGTH = SAMPLES * 2f
-        const val PLAIN_Y = -7f
-        const val FOREST = 0
-        const val FIELDS = 1
-        const val TOWN = 2
-        private val COLS = floatArrayOf(Cfg.RAIL_X + 0.15f, 9f, 15f, 26f, 48f, 110f, 260f, 520f)
-        private val WALLS = intArrayOf(0xd8c9b0, 0xc9b8a8, 0xb9c4cc, 0xd9d2c5, 0xc7a591, 0xa9b3a2, 0xe0d6c2)
-        private val BILLBOARD = intArrayOf(0xe2452f, 0x2f7de2, 0x2fae6b, 0xf2a71b, 0x8a4fd1)
+        const val FAR_LENGTH = 256
+        const val FAR_ROWS = 16
+        private val COLS = floatArrayOf(Cfg.RAIL_X + 0.12f, 6.8f, 7.8f, 9.2f, 11.2f, 14f, 17.5f, 21.5f, 26f, 31.5f, 38f, 46f, 55f, 64f, 64.5f)
+        private val FAR_COLS = floatArrayOf(
+            0f, 4f, 9f, 26f, 48f, 62f, 74f, 88f, 104f, 124f, 148f, 176f, 210f, 250f, 296f, 350f, 412f, 484f, 566f, 660f, 766f, 880f, 960f, 1040f, 1130f, 1240f, 1370f,
+            1520f, 1690f, 1880f, 2100f, 2350f, 2650f, 3000f, 3500f,
+        )
+        // rail profile, bottom to top: height and depth towards the verge (0 = closest to the road)
+        private val RAIL_Y = floatArrayOf(0.400f, 0.425f, 0.465f, 0.500f, 0.535f, 0.555f, 0.590f, 0.625f, 0.665f, 0.700f, 0.712f)
+        private val RAIL_O = floatArrayOf(0.055f, 0.012f, 0.000f, 0.012f, 0.055f, 0.066f, 0.055f, 0.012f, 0.000f, 0.022f, 0.055f)
 
-        fun biomeOf(seed: Long, index: Int): Int {
-            val block = Math.floorDiv(index, 9)
-            var h = seed * 31L + block * 0x9E3779B97F4A7C15uL.toLong()
-            h = h xor (h ushr 29)
-            h *= -0x40a7b892e31b1a47L
-            h = h xor (h ushr 32)
-            val r = ((h ushr 8) % 10).toInt().let { if (it < 0) -it else it }
-            return if (r < 4) FOREST else if (r < 7) FIELDS else TOWN
-        }
-
-        fun grass(biome: Int, variant: Int): Int = when (biome) {
-            FOREST -> if (variant == 0) 0x4b8a3d else 0x447f38
-            FIELDS -> if (variant == 0) 0x8fa043 else 0xa3ad4c
-            else -> if (variant == 0) 0x5f9148 else 0x6b9a52
-        }
-
-        fun shoulderDirt(biome: Int): Int = if (biome == FIELDS) 0x8c8355 else 0x5d7a45
+        /** Falun red, ochre, white, slate blue, forest green, mustard (sRGB). */
+        private val WALLS = floatArrayOf(
+            0.52f, 0.13f, 0.10f, 0.80f, 0.60f, 0.27f, 0.90f, 0.89f, 0.85f, 0.35f, 0.45f, 0.53f, 0.50f, 0.12f, 0.10f, 0.88f, 0.86f, 0.80f, 0.42f, 0.47f, 0.36f,
+        )
+        /** Foliage tint ranges per kind (sRGB): spruce, fir, birch, maple, bush. */
+        private val LEAF = floatArrayOf(
+            0.25f, 0.38f, 0.23f, 0.33f, 0.45f, 0.25f,
+            0.22f, 0.36f, 0.26f, 0.29f, 0.42f, 0.29f,
+            0.47f, 0.56f, 0.22f, 0.62f, 0.62f, 0.24f,
+            0.37f, 0.50f, 0.20f, 0.50f, 0.56f, 0.22f,
+            0.36f, 0.48f, 0.21f, 0.46f, 0.52f, 0.24f,
+        )
     }
 }

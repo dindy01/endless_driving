@@ -84,11 +84,32 @@ class Road(seed: Long = 1L) {
         val f = fi - i
         val a = i and MASK
         val b = (i + 1) and MASK
-        out.x = px[a] + (px[b] - px[a]) * f
-        out.z = pz[a] + (pz[b] - pz[a]) * f
+        // cubic Hermite with the analytic headings as tangents: the path has no kinks at the samples,
+        // so the camera glides instead of ticking 25 times a second
+        val h0 = heading(i * STEP); val h1 = heading((i + 1) * STEP)
+        val f2 = f * f; val f3 = f2 * f
+        val k1 = 3 * f2 - 2 * f3; val t0 = (f3 - 2 * f2 + f) * STEP; val t1 = (f3 - f2) * STEP
+        out.x = px[a] + (px[b] - px[a]) * k1 + t0 * sin(h0) + t1 * sin(h1)
+        out.z = pz[a] + (pz[b] - pz[a]) * k1 - t0 * cos(h0) - t1 * cos(h1)
         out.y = height(ss)
         out.heading = heading(ss)
         out.slope = slope(ss)
+    }
+
+    /** Arc length whose centreline point has world depth [z]; the road never turns back, so it is unique. */
+    fun sAtDepth(z: Double, guess: Double): Double {
+        var s = guess
+        for (k in 0 until 5) {
+            val ss = if (s < minS) minS else s
+            ensure(ss)
+            val i = (ss / STEP).toInt()
+            val f = ss / STEP - i
+            val a = i and MASK; val b = (i + 1) and MASK
+            val e = pz[a] + (pz[b] - pz[a]) * f - z
+            s = ss + e / cos(heading(ss))
+            if (e < 0.02 && e > -0.02) break
+        }
+        return if (s < minS) minS else s
     }
 
     companion object {

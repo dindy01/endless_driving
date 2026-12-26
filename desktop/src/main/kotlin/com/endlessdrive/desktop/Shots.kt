@@ -6,131 +6,152 @@ import com.endlessdrive.core.World
 import com.endlessdrive.engine.Quality
 import com.endlessdrive.engine.Renderer
 import org.lwjgl.BufferUtils
-import org.lwjgl.glfw.GLFW
-import org.lwjgl.opengl.GL
-import org.lwjgl.opengl.GL11
+import org.lwjgl.opengles.GLES30
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
 
 /**
- * Headless preview: plays the real simulation with a simple look-ahead driver, renders it with the
- * real renderer and writes PNG frames. Also reports CPU frame cost and per-frame allocation.
+ * Headless preview: plays the real simulation with a look-ahead driver and renders it with the real renderer.
+ *
+ *   shots DIR [scene,scene...]         PNG per scene
+ *   seq DIR scene N                    N consecutive 60 Hz frames (flicker checks)
+ *   perf                               CPU cost, allocations, draw calls, triangles, retry time
+ * Options: -Dw= -Dh= -Dq=0|1|2 -Dseed=
  */
-private const val W = 1280
-private const val H = 592
+private val W = Integer.getInteger("w", 1280)
+private val H = Integer.getInteger("h", 592)
+private val QUALITY = Quality.of(Integer.getInteger("q", 2))
+private val SEED = java.lang.Long.getLong("seed", 21L)
+private const val DT = 1f / 60f
 
-private fun steer(w: World): Float {
-    val look = w.speed * 1.6f + 25f
-    var n0 = Float.MAX_VALUE; var n1 = Float.MAX_VALUE
-    for (i in 0 until w.traffic.count) {
-        val o = w.traffic.get(i)
-        if (!o.alive || o.lane < 0) continue
-        val ds = (o.s - w.s).toFloat() + o.halfL + Cfg.PLAYER_HALF_L
-        if (ds < 0f || ds > look) continue
-        if (o.lane == 0) n0 = minOf(n0, ds) else n1 = minOf(n1, ds)
+/** Drives like a decent human: looks ahead, changes lanes smoothly, holds a line slightly off centre. */
+class Driver {
+    private var lane = 1
+    fun steer(w: World): Float {
+        val look = w.speed * 1.7f + 25f
+        var n0 = 1e9f; var n1 = 1e9f
+        for (i in 0 until w.traffic.count) {
+            val o = w.traffic.get(i)
+            if (!o.alive || o.lane < 0) continue
+            val ds = (o.s - w.s).toFloat() + o.halfL + Cfg.PLAYER_HALF_L
+            if (ds < 0f || ds > look) continue
+            if (o.lane == 0) n0 = minOf(n0, ds) else n1 = minOf(n1, ds)
+        }
+        if (n0 != n1) lane = if (n0 > n1) 0 else 1
+        val target = if (lane == 0) -1.45f else 1.45f
+        val drift = -Cfg.DRIFT_K * w.road.curvature(w.s) * w.speed * w.speed
+        return ((target - w.x) * 0.8f - drift / 7f).coerceIn(-1f, 1f)
     }
-    val cur = if (w.x < 0f) 0 else 1
-    val lane = if (n0 == n1) cur else if (n0 > n1) 0 else 1
-    val target = if (lane == 0) Cfg.LANE_LEFT_X + 0.5f else Cfg.LANE_RIGHT_X - 0.5f
-    return ((target - w.x) * 1.5f).coerceIn(-1f, 1f)
 }
 
-private fun save(dir: File, name: String) {
-    val buf = BufferUtils.createByteBuffer(W * H * 4)
-    GL11.glReadPixels(0, 0, W, H, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf)
-    val img = BufferedImage(W, H, BufferedImage.TYPE_INT_RGB)
-    for (y in 0 until H) for (x in 0 until W) {
-        val i = (y * W + x) * 4
-        val r = buf.get(i).toInt() and 255; val g = buf.get(i + 1).toInt() and 255; val b = buf.get(i + 2).toInt() and 255
-        img.setRGB(x, H - 1 - y, (r shl 16) or (g shl 8) or b)
-    }
-    ImageIO.write(img, "png", File(dir, "$name.png"))
-    println("wrote ${File(dir, "$name.png")}")
-}
-
-fun main(args: Array<String>) {
-    val dir = File(args.getOrElse(0) { "shots" }).apply { mkdirs() }
-    val quality = Quality.of(args.getOrElse(1) { "2" }.toInt())
-    check(GLFW.glfwInit()) { "GLFW init failed (no display? run under xvfb-run)" }
-    GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_FALSE)
-    GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 2)
-    GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 1)
-    val win = GLFW.glfwCreateWindow(W, H, "Endless Drive preview", 0, 0)
-    check(win != 0L) { "window creation failed" }
-    GLFW.glfwMakeContextCurrent(win)
-    GL.createCapabilities()
-    println("GL: " + GL11.glGetString(GL11.GL_RENDERER) + " / " + GL11.glGetString(GL11.GL_VERSION))
-
-    val renderer = Renderer(quality)
-    val es = args.getOrElse(2) { "es" } == "es"
-    println("shader dialect: " + if (es) "GLSL ES 1.00 (same source as Android)" else "GLSL 1.20")
-    renderer.init(LwjglGl(es))
-    renderer.resize(W, H)
+class Stage(w: Int, h: Int, quality: Quality) {
+    val renderer = Renderer(quality).apply { adaptive = false }
     val world = World()
-    val dt = 1f / 60f
+    private val driver = Driver()
 
-    fun frames(n: Int, nitro: Boolean = false, play: Boolean = true) {
-        repeat(n) {
-            world.update(dt, if (play) steer(world) else 0f, false, nitro)
-            if (world.state == World.OVER && play) world.revive()
-            renderer.draw(world, dt)
+    init {
+        EsGl.context(w, h)
+        println("GL: " + GLES30.glGetString(GLES30.GL_RENDERER) + " / " + GLES30.glGetString(GLES30.GL_VERSION))
+        renderer.init(EsGl())
+        renderer.resize(w, h)
+    }
+
+    /** Advances the simulation without drawing. */
+    fun skip(seconds: Float, nitro: Boolean = false) = repeat((seconds * 60).toInt()) { step(nitro) }
+
+    fun step(nitro: Boolean = false, brake: Boolean = false) {
+        world.update(DT, if (world.state == World.RUNNING) driver.steer(world) else 0f, brake, nitro)
+        if (world.state == World.OVER) world.revive()
+    }
+
+    fun draw(n: Int = 1, nitro: Boolean = false, brake: Boolean = false) = repeat(n) { step(nitro, brake); renderer.draw(world, DT) }
+
+    /** Sets up a named situation, leaving the next frames ready to be drawn. */
+    fun scene(name: String) {
+        val p = Cfg.ENV_PHASE_S
+        fun run(seconds: Float, env: Float?) { world.startRun(SEED); if (env != null) world.forceEnvTime(env); skip(seconds); if (env != null) world.forceEnvTime(env) }
+        when (name) {
+            "menu" -> { world.enterAttract(SEED); skip(3f); draw(1) }
+            "start" -> run(2.5f, null)
+            "day" -> run(17f, null)
+            "day2" -> run(33f, 30f)
+            "field" -> run(52f, 30f)
+            "town" -> run(78f, 30f)
+            "nitro" -> { run(26f, null); skip(0.6f, true); warm(40) }
+            "brake" -> { run(20f, null); repeat(14) { step(brake = true) }; warm(20) }
+            "dusk" -> run(24f, p + 25f)
+            "dusk2" -> run(61f, p + 40f)
+            "night" -> run(30f, 2 * p + 25f)
+            "night2" -> run(78f, 2 * p + 40f)
+            "rain" -> run(36f, 3 * p + 25f)
+            "rain2" -> run(64f, 3 * p + 40f)
+            "works" -> {
+                run(9f, null); world.traffic.clearAll(); world.traffic.spawningEnabled = false; world.x = Cfg.LANE_RIGHT_X
+                world.traffic.placeForTest(Kind.SIGN, 0, world.s + 22.0); for (k in 0..3) world.traffic.placeForTest(Kind.CONE, 0, world.s + 27.0 + k * 3)
+                world.traffic.placeForTest(Kind.BARRIER, 0, world.s + 41.0); world.traffic.placeForTest(Kind.TRUCK, 1, world.s + 52.0, 12f); world.traffic.placeForTest(Kind.VAN, 0, world.s + 62.0, 0f).hazard = true
+            }
+            "cars" -> {
+                run(9f, null); world.traffic.clearAll(); world.traffic.spawningEnabled = false; world.x = 1.6f
+                for (k in 0..4) { val o = world.traffic.placeForTest(Kind.CAR, 0, world.s + 5.0 + k * 7.5, world.speed); o.id = k; o.color = (k * 3 + 1) % 8 }
+                world.traffic.placeForTest(Kind.TRUCK, 1, world.s + 20.0, world.speed); world.traffic.placeForTest(Kind.VAN, 1, world.s + 34.0, world.speed)
+            }
+            "crash" -> {
+                run(12f, null); world.traffic.placeForTest(Kind.CAR, if (world.x < 0) 0 else 1, world.s + 10.0, 6f)
+                var n = 0
+                while (world.state == World.RUNNING && n++ < 300) { world.update(DT, 0f, false, false) }
+                repeat(12) { world.update(DT, 0f, false, false) }; warm(1)
+            }
+            else -> error("unknown scene $name")
         }
     }
 
-    // menu backdrop
-    frames(240, play = false); save(dir, "01_menu_attract")
-    // day
-    world.startRun(21)
-    frames(60 * 9); save(dir, "02_day_start")
-    frames(60 * 22); save(dir, "03_day_traffic")
-    frames(30, nitro = true); frames(50); save(dir, "04_nitro_speedlines")
-    // dusk / night / rain at higher difficulty
-    world.forceEnvTime(Cfg.ENV_PHASE_S + 30f); frames(60 * 12); save(dir, "05_dusk")
-    world.forceEnvTime(2 * Cfg.ENV_PHASE_S + 30f); frames(60 * 14); save(dir, "06_night")
-    frames(60 * 7); save(dir, "07_night_b")
-    world.forceEnvTime(3 * Cfg.ENV_PHASE_S + 30f); frames(60 * 10); save(dir, "08_rain")
-    // shoulder dust
-    world.forceEnvTime(20f)
-    world.traffic.clearAll(); world.traffic.spawningEnabled = false
-    world.x = Cfg.ROAD_HALF + 0.7f
-    repeat(40) { world.update(dt, 0f, false, false); world.x = Cfg.ROAD_HALF + 0.7f; renderer.draw(world, dt) }
-    save(dir, "09_shoulder")
-    // roadworks close-up and crash
-    world.x = Cfg.LANE_RIGHT_X
-    world.traffic.placeForTest(Kind.SIGN, 0, world.s + 30.0)
-    world.traffic.placeForTest(Kind.CONE, 0, world.s + 36.0)
-    world.traffic.placeForTest(Kind.BARRIER, 0, world.s + 44.0)
-    world.traffic.placeForTest(Kind.TRUCK, 1, world.s + 75.0, 12f)
-    world.traffic.placeForTest(Kind.VAN, 0, world.s + 62.0, 0f).hazard = true
-    repeat(20) { world.update(dt, 0f, false, false); renderer.draw(world, dt) }
-    save(dir, "10_roadworks")
-    world.traffic.placeForTest(Kind.CAR, 1, world.s + 16.0, 6f)
-    var n = 0
-    while (world.state == World.RUNNING && n < 300) { world.update(dt, 0f, false, false); renderer.draw(world, dt); n++ }
-    repeat(14) { world.update(dt, 0f, false, false); renderer.draw(world, dt) }
-    save(dir, "11_crash")
+    /** Lets smoothed renderer state (camera, boost blend) settle: one real draw per few simulated ones. */
+    private fun warm(frames: Int) = repeat(2) { renderer.draw(world, DT * frames / 2) }
 
-    // ---- performance and allocation of sim + render (CPU side; software GL, so GPU time is not representative)
-    world.startRun(5)
-    frames(600)
+    private val buf = BufferUtils.createByteBuffer(w * h * 4)
+    private val iw = w; private val ih = h
+    fun save(f: File) {
+        GLES30.glReadPixels(0, 0, iw, ih, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
+        val img = BufferedImage(iw, ih, BufferedImage.TYPE_INT_RGB)
+        val px = IntArray(iw)
+        for (y in 0 until ih) {
+            for (x in 0 until iw) { val i = (y * iw + x) * 4; px[x] = (buf.get(i).toInt() and 255 shl 16) or (buf.get(i + 1).toInt() and 255 shl 8) or (buf.get(i + 2).toInt() and 255) }
+            img.setRGB(0, ih - 1 - y, iw, 1, px, 0, iw)
+        }
+        f.parentFile?.mkdirs()
+        ImageIO.write(img, "png", f)
+    }
+}
+
+val SCENES = listOf("menu", "start", "day", "day2", "field", "town", "nitro", "brake", "dusk", "dusk2", "night", "night2", "rain", "rain2", "works", "cars", "crash")
+
+fun main(args: Array<String>) {
+    val st = Stage(W, H, QUALITY)
+    when (args.getOrElse(0) { "shots" }) {
+        "shots" -> for (s in args.getOrNull(2)?.split(",") ?: SCENES) {
+            val t = System.nanoTime()
+            st.scene(s); st.draw(3); st.save(File(args[1], "$s.png"))
+            println("$s  %.1fs  draws=${st.renderer.drawCalls} tris=${st.renderer.triangles}".format((System.nanoTime() - t) / 1e9))
+        }
+        "seq" -> { st.scene(args[2]); for (i in 0 until args[3].toInt()) { st.draw(1); st.save(File(args[1], "%s_%03d.png".format(args[2], i))) } }
+        "perf" -> perf(st)
+    }
+}
+
+private fun perf(st: Stage) {
     val bean = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
     @Suppress("DEPRECATION") val id = Thread.currentThread().id
-    val a0 = bean.getThreadAllocatedBytes(id)
-    val t0 = System.nanoTime()
-    frames(1200)
-    GL11.glFinish()
-    val ms = (System.nanoTime() - t0) / 1e6 / 1200
-    val alloc = bean.getThreadAllocatedBytes(id) - a0
-    println("perf[${quality.name}]: %.3f ms/frame (sim + render submit, software GL), allocated %d bytes over 1200 frames (%.1f B/frame)".format(ms, alloc, alloc / 1200.0))
-
-    // retry cost: fresh world + rebuild every chunk
-    val r0 = System.nanoTime()
-    world.startRun(77)
-    world.update(dt, 0f, false, false)
-    renderer.draw(world, dt)
-    GL11.glFinish()
-    println("retry (reset world + rebuild all chunks + first frame): %.1f ms".format((System.nanoTime() - r0) / 1e6))
-    GLFW.glfwDestroyWindow(win)
-    GLFW.glfwTerminate()
+    st.world.startRun(5); st.skip(6f); st.draw(60)
+    val a0 = bean.getThreadAllocatedBytes(id); val t0 = System.nanoTime()
+    var tris = 0L; var draws = 0L; val n = 240
+    repeat(n) { st.draw(1); tris += st.renderer.triangles; draws += st.renderer.drawCalls }
+    GLES30.glFinish()
+    println("frame: %.1f ms on software GL, %.1f B allocated, %d draws, %d triangles (averages over %d frames)".format(
+        (System.nanoTime() - t0) / 1e6 / n, (bean.getThreadAllocatedBytes(id) - a0).toDouble() / n, draws / n, tris / n, n))
+    repeat(3) {
+        val r0 = System.nanoTime()
+        st.world.startRun(77L + it); st.world.update(DT, 0f, false, false); st.renderer.draw(st.world, DT); GLES30.glFinish()
+        println("retry (new world, all chunks, first frame): %.0f ms".format((System.nanoTime() - r0) / 1e6))
+    }
 }
