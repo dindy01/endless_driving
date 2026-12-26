@@ -424,7 +424,7 @@ class Models {
 
         /** Body paint (sRGB): Scandinavian car park, a few bright ones. Indexed by Obstacle.color. */
         val PAINT = floatArrayOf(
-            0.60f, 0.09f, 0.08f, 0.88f, 0.88f, 0.86f, 0.10f, 0.25f, 0.46f, 0.80f, 0.58f, 0.16f,
+            0.60f, 0.09f, 0.08f, 0.70f, 0.70f, 0.69f, 0.10f, 0.25f, 0.46f, 0.80f, 0.58f, 0.16f,
             0.13f, 0.33f, 0.27f, 0.10f, 0.11f, 0.13f, 0.55f, 0.58f, 0.61f, 0.30f, 0.44f, 0.54f,
         )
     }

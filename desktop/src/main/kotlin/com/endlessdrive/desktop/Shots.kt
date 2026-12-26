@@ -17,7 +17,8 @@ import javax.imageio.ImageIO
  *
  *   shots DIR [scene,scene...]         PNG per scene
  *   seq DIR scene N                    N consecutive 60 Hz frames (flicker checks)
- *   film OUT.mp4 scene seconds        60 fps video (needs ffmpeg)
+ *   film OUT.mp4 part [every]          one part of the gameplay film, 60 fps (needs ffmpeg); every = 10 for a quick preview
+ *   filmsound OUT.wav                  the soundtrack of the whole film
  *   sound OUT.wav seconds             the synthesised soundtrack of a full drive through all weathers
  *   perf                               CPU cost, allocations, draw calls, triangles, retry time
  *   look DIR scene name:back,lat,up,ahead,lat,up,fov ...   the same scene through a free camera
@@ -173,6 +174,7 @@ val SCENES = listOf("menu", "start", "day", "day2", "field", "town", "nitro", "b
 
 fun main(args: Array<String>) {
     if (args.getOrNull(0) == "sound") { soundtrack(args[1], args[2].toFloat()); return }
+    if (args.getOrNull(0) == "filmsound") { reelSound(args[1]); return }
     val st = Stage(W, H, QUALITY)
     when (args.getOrElse(0) { "shots" }) {
         "shots" -> for (s in args.getOrNull(2)?.split(",") ?: SCENES) {
@@ -182,7 +184,7 @@ fun main(args: Array<String>) {
         }
         "look" -> { st.scene(args[2]); for (a in args.drop(3)) { st.renderer.freeCamera = a.substringAfter(':').split(',').map { it.toFloat() }.toFloatArray(); repeat(2) { st.renderer.draw(st.world, 0f) }; st.save(File(args[1], a.substringBefore(':') + ".png")) } }
         "seq" -> { st.scene(args[2]); for (i in 0 until args[3].toInt()) { st.draw(1); st.save(File(args[1], "%s_%03d.png".format(args[2], i))) } }
-        "film" -> film(st, args[1], args[2], args[3].toFloat())
+        "film" -> film(st, args[1], args[2].toInt(), args.getOrElse(3) { "1" }.toInt())
         "perf" -> perf(st)
     }
 }
@@ -192,7 +194,7 @@ private fun perf(st: Stage) {
     @Suppress("DEPRECATION") val id = Thread.currentThread().id
     st.world.startRun(5); st.skip(6f); st.draw(60)
     val a0 = bean.getThreadAllocatedBytes(id); val t0 = System.nanoTime()
-    var tris = 0L; var draws = 0L; val n = 240
+    var tris = 0L; var draws = 0L; val n = Integer.getInteger("n", 240)
     repeat(n) { st.draw(1); tris += st.renderer.triangles; draws += st.renderer.drawCalls }
     GLES30.glFinish()
     println("frame: %.1f ms on software GL, %.1f B allocated, %d draws, %d triangles (averages over %d frames)".format(
@@ -200,17 +202,28 @@ private fun perf(st: Stage) {
     repeat(3) {
         val r0 = System.nanoTime()
         st.world.startRun(77L + it); st.world.update(DT, 0f, false, false); st.renderer.draw(st.world, DT); GLES30.glFinish()
-        println("retry (new world, all chunks, first frame): %.0f ms".format((System.nanoTime() - r0) / 1e6))
+        println("retry: %.0f ms with the first frame on software GL, of which %.0f ms building the world".format((System.nanoTime() - r0) / 1e6, st.renderer.streamNanos / 1e6))
     }
 }
 
-private fun film(st: Stage, out: String, scene: String, seconds: Float) {
-    val ff = ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${W}x$H", "-r", "60", "-i", "-",
-        "-vf", "vflip", "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", out).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+/** One part of the [Reel] as lossless-looking video; [every] > 1 draws a preview with fewer frames. */
+private fun film(st: Stage, out: String, index: Int, every: Int) {
+    val ff = ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${W}x$H", "-r", "${60 / every}", "-i", "-",
+        "-vf", "vflip", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-pix_fmt", "yuv444p", out).redirectError(ProcessBuilder.Redirect.INHERIT).start()
     val frame = ByteArray(W * H * 4)
-    st.scene(scene)
-    val t = System.nanoTime()
-    ff.outputStream.use { o -> repeat((seconds * 60).toInt()) { st.draw(1); st.pixels(frame); o.write(frame) } }
+    val reel = Reel(st.world); reel.begin(index)
+    repeat(3) { st.renderer.draw(st.world, 0.5f) }
+    val t = System.nanoTime(); val n = Reel.frames(index)
+    ff.outputStream.use { o -> for (i in 0 until n) { reel.advance(); if (i % every == 0) { st.renderer.draw(st.world, DT * every); st.pixels(frame); o.write(frame) } } }
     ff.waitFor()
-    println("%s: %.0f ms per frame".format(scene, (System.nanoTime() - t) / 1e6 / (seconds * 60)))
+    println("%s: %d frames, %.0f ms each".format(Reel.PARTS[index].name, n / every, (System.nanoTime() - t) / 1e6 / (n / every)))
+}
+
+private fun reelSound(out: String) {
+    val reel = Reel(World()); val synth = Synth(); val wav = Wav(File(out))
+    for (i in Reel.PARTS.indices) {
+        reel.begin(i)
+        repeat(Reel.frames(i)) { reel.advance(); synth.driving = reel.world.state != World.ATTRACT; synth.follow(reel.world, reel.world.events); wav.step(synth) }
+    }
+    wav.close()
 }

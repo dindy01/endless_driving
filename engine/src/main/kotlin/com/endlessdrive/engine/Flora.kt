@@ -20,8 +20,8 @@ internal class Flora {
     init {
         def(SPRUCE) { spruce(11.5f, 2.25f, 18, 8, 2, 1.95f) }; def(SPRUCE + LOD1) { spruce(11.5f, 2.3f, 11, 6, 1, 2.0f) }
         def(FIR) { spruce(9.0f, 2.35f, 15, 8, 2, 1.95f) }; def(FIR + LOD1) { spruce(9.0f, 2.4f, 9, 6, 1, 2.0f) }
-        def(BIRCH) { broadleaf(9.5f, 74, 1.55f, true, 5) }; def(BIRCH + LOD1) { broadleaf(9.5f, 26, 2.5f, true, 5) }
-        def(MAPLE) { broadleaf(7.6f, 84, 1.7f, false, 6) }; def(MAPLE + LOD1) { broadleaf(7.6f, 28, 2.8f, false, 6) }
+        def(BIRCH) { broadleaf(9.5f, 150, 1.30f, true, 5) }; def(BIRCH + LOD1) { broadleaf(9.5f, 48, 2.0f, true, 5) }
+        def(MAPLE) { broadleaf(7.6f, 170, 1.45f, false, 6) }; def(MAPLE + LOD1) { broadleaf(7.6f, 54, 2.3f, false, 6) }
         for (k in 0 until TREES) def(k + IMPOSTOR) { impostor(k) }
         def(BUSH) { bush() }
         def(GRASS) { tuft(0, 512, 0.95f, 0.62f, 3) }
@@ -101,15 +101,18 @@ internal class Flora {
         r.setSeed(seed * 991L)
         val bx = r.range(-0.5f, 0.5f); val bz = r.range(-0.5f, 0.5f)
         trunk(h * 0.86f, h * (if (tall) 0.013f else 0.024f), bx, bz, 6, 4)
-        val lobes = 7
+        val lobes = if (tall) 9 else 11
         val lx = FloatArray(lobes); val ly = FloatArray(lobes); val lz = FloatArray(lobes); val lr = FloatArray(lobes)
         for (k in 0 until lobes) {
+            // an egg-shaped crown: wide just below the middle, closed at the top, clear of the ground
             val a = k * 2.4f + r.range(-0.4f, 0.4f)
             val t = k / (lobes - 1f)
-            val spread = (if (tall) 0.95f else 1.75f) * sin(0.5f + 2.3f * t).coerceAtLeast(0.15f)
+            val spread = (if (tall) 0.95f else 1.75f) * sqrt((1f - (1.75f * t - 0.62f) * (1.75f * t - 0.62f)).coerceAtLeast(0.02f)) * r.range(0.85f, 1.12f)
             lx[k] = bx * 0.7f + cos(a) * spread; lz[k] = bz * 0.7f + sin(a) * spread
-            ly[k] = h * (if (tall) 0.38f + 0.50f * t else 0.42f + 0.38f * t)
-            lr[k] = (if (tall) 1.45f - 0.45f * t else 1.95f - 0.55f * t)
+            ly[k] = h * (if (tall) 0.40f + 0.47f * t else 0.44f + 0.38f * t)
+            lr[k] = (if (tall) 1.30f - 0.50f * t else 1.60f - 0.55f * t) * r.range(0.9f, 1.12f)
+            // the limb that carries it
+            limb(bx * 0.5f, ly[k] - h * 0.16f, bz * 0.5f, lx[k], ly[k], lz[k], h * 0.0055f)
         }
         val ccy = h * (if (tall) 0.64f else 0.60f)
         for (i in 0 until cards) {
@@ -120,6 +123,16 @@ internal class Flora {
             val dx = cos(a) * s; val dy = u; val dz = sin(a) * s
             val x = lx[k] + dx * rad; val y = ly[k] + dy * rad * 0.85f; val z = lz[k] + dz * rad
             card(x, y, z, dx + r.range(-0.7f, 0.7f), dy * 0.6f + r.range(-0.5f, 0.6f), dz + r.range(-0.7f, 0.7f), size * r.range(0.8f, 1.15f), if (tall) 1536 else 1024, 0, bx * 0.6f, ccy, bz * 0.6f, h, lx[k], ly[k], lz[k], lr[k])
+        }
+    }
+
+    private fun limb(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, w: Float) {
+        m.color(0.55f, 0.1f, 1f, 1f)
+        for (p in 0..1) {
+            val ax = if (p == 0) w else 0f; val az = if (p == 0) 0f else w; val b = m.nv
+            m.vert(x0 - ax, y0, z0 - az, 0f, 0.5f, 0.8f, 0.1f, 0.1f); m.vert(x0 + ax, y0, z0 + az, 0f, 0.5f, 0.8f, 0.2f, 0.1f)
+            m.vert(x1 + ax * 0.3f, y1, z1 + az * 0.3f, 0f, 0.5f, 0.8f, 0.2f, 0.4f); m.vert(x1 - ax * 0.3f, y1, z1 - az * 0.3f, 0f, 0.5f, 0.8f, 0.1f, 0.4f)
+            m.index(b, b + 1, b + 2); m.index(b, b + 2, b + 3)
         }
     }
 
@@ -140,12 +153,12 @@ internal class Flora {
             var ox = qx - cx; var oy = (qy - cy) * 0.9f + 0.7f; var oz = qz - cz
             val ol = sqrt(ox * ox + oy * oy + oz * oz); ox /= ol; oy /= ol; oz /= ol
             val depth = (ol / (h * 0.30f)).coerceIn(0f, 1f)
-            var shade = (0.34f + 0.66f * depth) * (0.70f + 0.30f * (qy / h))
+            var shade = (0.46f + 0.54f * depth) * (0.76f + 0.24f * (qy / h))
             if (lr > 0f) {
                 // each lobe is a volume of its own: lit on its crown, dark underneath and where it meets its neighbours
                 var ex = qx - lx; var ey = qy - ly + 0.25f; var ez = qz - lz
                 val el = sqrt(ex * ex + ey * ey + ez * ez) + 1e-4f; ex /= el; ey /= el; ez /= el
-                shade *= (0.62f + 0.48f * ey).coerceIn(0.24f, 1f) * (0.55f + 0.45f * (el / (lr * 1.25f)).coerceIn(0f, 1f)) * 1.12f
+                shade *= (0.74f + 0.34f * ey).coerceIn(0.50f, 1f) * (0.55f + 0.45f * (el / (lr * 1.25f)).coerceIn(0f, 1f)) * 1.12f
                 ox = ox * 0.38f + ex * 0.62f; oy = oy * 0.38f + ey * 0.62f; oz = oz * 0.38f + ez * 0.62f
                 val nl = 1f / sqrt(ox * ox + oy * oy + oz * oz + 1e-6f); ox *= nl; oy *= nl; oz *= nl
             }

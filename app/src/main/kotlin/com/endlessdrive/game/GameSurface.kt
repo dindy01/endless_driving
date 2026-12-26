@@ -26,7 +26,6 @@ class GameSurface(context: Context, attrs: AttributeSet?) : GLSurfaceView(contex
     private val renderer = Renderer(Quality.MEDIUM)
     private var quality = Quality.MEDIUM
     private var lastNanos = 0L
-    private var frames = 0
     var hud: View? = null
     var frameHook: FrameHook? = null
     @Volatile var failed = false
@@ -85,7 +84,7 @@ class GameSurface(context: Context, attrs: AttributeSet?) : GLSurfaceView(contex
         controller.frame(dt)
         frameHook?.onFrame()
         if (!failed) renderer.draw(controller.world, if (controller.paused) 0f else if (dt > 0.1f) 0.1f else dt)
-        if (++frames and 1 == 0) hud?.postInvalidateOnAnimation()
+        hud?.postInvalidateOnAnimation()
     }
 
     override fun onResume() {

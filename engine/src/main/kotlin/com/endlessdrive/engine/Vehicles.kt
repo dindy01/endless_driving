@@ -144,6 +144,17 @@ internal class Vehicles(private val m: Mesh) {
         }
     }
 
+    /** A moulded volume standing proud of the rear: [prof] = height, depth pairs from bottom to top; it melts into the body at the sides. */
+    private fun shell(s: Spec, hw: Float, prof: FloatArray, lift: Float = 0f, nx: Int = 20) {
+        fun x(i: Int) = hw * sin((i / (nx * 0.5f) - 1f) * 1.5707964f * 0.999f)
+        fun y(x: Float, k: Int): Float { val q = x / hw; return prof[k * 2] + lift * (1f - q * q) }
+        fun z(x: Float, k: Int): Float { val q = abs(x / hw); return s.zR + warpR(s, x, prof[k * 2]) + prof[k * 2 + 1] * (if (q < 0.80f) 1f else sqrt(maxOf(0f, 1f - (q - 0.80f) * (q - 0.80f) * 25f))) - 0.003f }
+        for (k in 0 until prof.size / 2 - 1) for (i in 0 until nx) {
+            val a = x(i); val b = x(i + 1)
+            m.quad(a, y(a, k), z(a, k), b, y(b, k), z(b, k), b, y(b, k + 1), z(b, k + 1), a, y(a, k + 1), z(a, k + 1))
+        }
+    }
+
     private fun mirrored(f: (Float) -> Unit) { f(-1f); f(1f) }
 
     private class Cabin(
@@ -155,7 +166,8 @@ internal class Vehicles(private val m: Mesh) {
 
     /** Rounded glasshouse with pillars; [Cabin.kinds] per side segment: 0 paint, 1 glass, 2 black. */
     private fun cabin(c: Cabin) {
-        val lv = floatArrayOf(-0.10f, 0f, 0.045f, 0.25f, 0.5f, 0.75f, 0.915f, 0.965f, 1f)
+        val lv = floatArrayOf(-0.10f, 0f, 0.045f, 0.105f, 0.25f, 0.5f, 0.75f, 0.865f, 0.915f, 0.965f, 1f)
+        val fr = floatArrayOf(0f, 0.26f, 0.52f, 0.76f, 0.93f, 1f)          // the last column is the black border of the screens
         val nf = 5; val ns = c.pillars.size - 1
         val half = nf + 1 + ns + 1 + nf + 1   // points from front centre to rear centre
         val X = Array(lv.size) { FloatArray(half) }; val Y = Array(lv.size) { FloatArray(half) }; val Z = Array(lv.size) { FloatArray(half) }
@@ -167,12 +179,12 @@ internal class Vehicles(private val m: Mesh) {
             val rr = c.round
             for (k in 0 until half) {
                 val x: Float; val z: Float
-                if (k <= nf) { x = (w - rr * 0.55f) * k / nf; val q = x / w; z = zf + c.bow * q * q }
+                if (k <= nf) { x = (w - rr * 0.55f) * fr[k]; val q = x / w; z = zf + c.bow * q * q }
                 else if (k <= nf + 1 + ns) {
                     val g = c.pillars[k - nf - 1]
                     val a = zf + c.bow + rr * 0.8f; val b = zr - c.rBow - rr * 0.8f
                     z = a + (b - a) * g; x = w * (1f - 0.02f * (2 * g - 1) * (2 * g - 1))
-                } else { val j = half - 1 - k; x = (w - rr * 0.55f) * j / nf; val q = x / w; z = zr - c.rBow * q * q }
+                } else { val j = half - 1 - k; x = (w - rr * 0.55f) * fr[j]; val q = x / w; z = zr - c.rBow * q * q }
                 val base = c.yBase(z)
                 X[l][k] = x; Z[l][k] = z
                 Y[l][k] = if (t < 0f) base - 0.05f else base + (c.roof - base) * minOf(1f, e)
@@ -181,7 +193,7 @@ internal class Vehicles(private val m: Mesh) {
         for (l in 0 until lv.size - 1) for (k in 0 until half - 1) {
             val glassRow = lv[l] >= 0.04f && lv[l + 1] <= 0.93f
             val kind = when {
-                k < nf || k >= nf + 1 + ns + 1 -> if (glassRow) 1 else if (lv[l] < 0.04f) 2 else 0
+                k < nf || k >= nf + 1 + ns + 1 -> if (glassRow) (if (k == nf - 1 || k == nf + 1 + ns + 1 || lv[l] < 0.10f || lv[l] > 0.86f) 3 else 1) else if (lv[l] < 0.04f) 2 else 0
                 k == nf || k == nf + 1 + ns -> 0
                 else -> { val q = c.kinds[k - nf - 1]; if (q == 0) 0 else if (glassRow) q else if (lv[l] < 0.04f) 2 else if (lv[l + 1] <= 0.97f) 3 else 0 }
             }
@@ -217,7 +229,7 @@ internal class Vehicles(private val m: Mesh) {
         for (k in 0 until s.secX.size - 1) {
             val a = s.secT[k]; val b = s.secT[k + 1]
             if (b < t0 || a > t1 || b > 1f) continue
-            val x0 = hw * s.secX[k] + 0.003f; val x1 = hw * s.secX[k + 1] + 0.003f
+            val x0 = hw * s.secX[k] + 0.007f; val x1 = hw * s.secX[k + 1] + 0.007f
             val y0 = yB + (yT - yB) * a; val y1 = yB + (yT - yB) * b
             m.quad(x0, y0, z + 0.005f, x0, y0, z - 0.005f, x1, y1, z - 0.005f, x1, y1, z + 0.005f)
             m.quad(-x0, y0, z - 0.005f, -x0, y0, z + 0.005f, -x1, y1, z + 0.005f, -x1, y1, z - 0.005f)
@@ -229,9 +241,9 @@ internal class Vehicles(private val m: Mesh) {
         chrome(); m.bevelBox(d * (s.half.at(z) * 0.985f + 0.004f), y, z, 0.012f, 0.012f, 0.075f, 0.006f)
     }
 
-    private fun plate(s: Spec, y: Float, n: Int) {
+    private fun plate(s: Spec, y: Float, n: Int, off: Float = 0.012f) {
         m.color(0xffffff); m.surface(0.3f, 0.02f); m.decal(896, 192 + n * 32, 128, 32)
-        val z = s.zR + warpR(s, 0f, y) + 0.012f
+        val z = s.zR + warpR(s, 0f, y) + off
         m.quad(-0.26f, y - 0.058f, z, 0.26f, y - 0.058f, z, 0.26f, y + 0.058f, z, -0.26f, y + 0.058f, z)
         m.noDecal()
     }
@@ -279,19 +291,33 @@ internal class Vehicles(private val m: Mesh) {
         // hood vents
         gloss(); mirrored { d -> m.box(d * 0.46f, s.top.at(-1.1f) + 0.028f, -1.1f, 0.13f, 0.006f, 0.10f) }
         // ---- tail: black panel, plate, diffuser, exhausts, ducktail + wing
-        gloss(); patch(s, true, -0.80f, 0.80f, 0.655f, 0.815f, 0.006f, nx = 12)
-        plate(s, 0.50f, 0)
-        trim(); patch(s, true, -0.79f, 0.79f, 0.275f, 0.415f, 0.012f, nx = 12)
-        for (k in -2..2) { m.color(0x0d0e10); m.surface(0.4f, 0.1f); m.box(k * 0.13f, 0.27f, 2.0f, 0.009f, 0.085f, 0.10f, true) }
+        // the lamp panel sits deep between a moulded bumper and the ducktail
+        gloss(); patch(s, true, -0.80f, 0.80f, 0.635f, 0.835f, 0.004f, nx = 12)
+        m.color(0x2a0507); m.surface(0.95f, 0.22f); mirrored { d -> patch(s, true, minOf(d * 0.36f, d * 0.775f), maxOf(d * 0.36f, d * 0.775f), 0.668f, 0.806f, 0.012f, nx = 5) }
+        chrome(); val bz = s.zR + warpR(s, 0f, 0.737f); m.latheZ(0f, 0.737f, floatArrayOf(bz + 0.018f, 0.040f, bz, 0.046f), 18); m.latheZ(0f, 0.737f, floatArrayOf(bz + 0.018f, 0.030f, bz + 0.018f, 0.040f), 18)
+        m.color(0xd8481a); m.surface(0.9f, 0.4f); m.latheZ(0f, 0.737f, floatArrayOf(bz + 0.014f, 0f, bz + 0.016f, 0.031f), 18)
+        paint()
+        shell(s, 0.862f, floatArrayOf(0.392f, 0f, 0.400f, 0.036f, 0.430f, 0.056f, 0.500f, 0.064f, 0.575f, 0.060f, 0.606f, 0.046f, 0.622f, 0.022f, 0.628f, 0f))
+        shell(s, 0.842f, floatArrayOf(0.832f, 0f, 0.838f, 0.020f, 0.858f, 0.044f, 0.890f, 0.066f, 0.908f, 0.070f, 0.916f, 0.056f, 0.918f, -0.05f, 0.912f, -0.24f), lift = 0.028f)
+        // plate in its own recess, with a lamp hood
+        gloss(); patch(s, true, -0.30f, 0.30f, 0.432f, 0.582f, 0.069f, nx = 4); plate(s, 0.503f, 0, 0.076f)
+        trim(); patch(s, true, -0.31f, 0.31f, 0.578f, 0.592f, 0.084f, nx = 4)
+        // diffuser: a dark tunnel with fins, flanked by the exhausts
+        m.color(0x08090a); m.surface(0.2f); patch(s, true, -0.79f, 0.79f, 0.255f, 0.396f, 0.012f, nx = 12)
+        trim(); shell(s, 0.80f, floatArrayOf(0.232f, 0.02f, 0.236f, 0.070f, 0.252f, 0.076f, 0.262f, 0.050f))
+        for (k in -3..3) { m.color(0x16181b); m.surface(0.5f, 0.14f); val fz = s.zR + warpR(s, k * 0.10f, 0.33f); m.quad(k * 0.10f - 0.007f, 0.225f, fz + 0.085f, k * 0.10f + 0.007f, 0.225f, fz + 0.085f, k * 0.10f + 0.007f, 0.392f, fz + 0.030f, k * 0.10f - 0.007f, 0.392f, fz + 0.030f)
+            for (e in intArrayOf(-1, 1)) { val x = k * 0.10f + e * 0.007f; if (e > 0) m.quad(x, 0.225f, fz + 0.085f, x, 0.225f, fz - 0.05f, x, 0.392f, fz - 0.05f, x, 0.392f, fz + 0.030f) else m.quad(x, 0.225f, fz - 0.05f, x, 0.225f, fz + 0.085f, x, 0.392f, fz + 0.030f, x, 0.392f, fz - 0.05f) } }
         mirrored { d ->
-            chrome(); m.latheZ(d * 0.52f, 0.335f, floatArrayOf(2.12f, 0.062f, 1.98f, 0.062f), 14)
-            m.latheZ(d * 0.52f, 0.335f, floatArrayOf(2.12f, 0.050f, 2.12f, 0.062f), 14)
-            m.color(0x020202); m.surface(0f); m.latheZ(d * 0.52f, 0.335f, floatArrayOf(2.105f, 0f, 2.105f, 0.052f), 14)
-            // side reflectors, bumper vents
-            m.color(0x6a0d0a); m.surface(0.8f, 0.3f); patch(s, true, d * 0.68f - 0.07f, d * 0.68f + 0.07f, 0.44f, 0.465f, 0.008f, nx = 2)
+            chrome(); m.latheZ(d * 0.53f, 0.325f, floatArrayOf(2.150f, 0.066f, 2.142f, 0.070f, 1.98f, 0.070f), 20)
+            m.latheZ(d * 0.53f, 0.325f, floatArrayOf(2.146f, 0.054f, 2.150f, 0.066f), 20)
+            m.color(0x141414); m.surface(0.5f, 0.2f); m.latheZ(d * 0.53f, 0.325f, floatArrayOf(2.06f, 0.050f, 2.146f, 0.054f), 20)
+            m.color(0x020202); m.surface(0f); m.latheZ(d * 0.53f, 0.325f, floatArrayOf(2.06f, 0f, 2.06f, 0.050f), 20)
+            // reflectors and corner vents in the bumper
+            m.color(0x7a0f0b); m.surface(0.9f, 0.4f); patch(s, true, d * 0.63f - 0.085f, d * 0.63f + 0.085f, 0.436f, 0.458f, 0.066f, nx = 3)
+            m.color(0x050607); m.surface(0.2f); patch(s, true, d * 0.735f - 0.030f, d * 0.735f + 0.030f, 0.480f, 0.572f, 0.066f, skew = -d * 0.012f, nx = 2)
         }
         // wing on two swan-neck struts
-        m.color(0x101114); m.surface(0.8f, 0.3f)
+        m.color(0x121316); m.surface(0.92f, 0.42f)
         val wingY = 1.115f
         for (k in 0 until 12) {
             val x0 = -0.80f + k * 1.6f / 12; val x1 = x0 + 1.6f / 12
@@ -307,7 +333,9 @@ internal class Vehicles(private val m: Mesh) {
         }
         mirrored { d ->
             m.box(d * 0.80f, wingY + 0.02f, 1.76f, 0.012f, 0.055f, 0.17f, true)
-            m.box(d * 0.46f, wingY - 0.095f, 1.74f, 0.012f, 0.105f, 0.055f)
+            for (e in intArrayOf(-1, 1)) { val x = d * 0.46f + e * 0.008f; val a = 1.80f; val b = 1.68f
+                if (e > 0) m.quad(x, 0.93f, a + 0.05f, x, 0.93f, b + 0.03f, x, wingY + 0.03f, b, x, wingY + 0.03f, a - 0.05f) else m.quad(x, 0.93f, b + 0.03f, x, 0.93f, a + 0.05f, x, wingY + 0.03f, a - 0.05f, x, wingY + 0.03f, b) }
+            m.quad(d * 0.46f - 0.008f, 0.93f, 1.85f, d * 0.46f + 0.008f, 0.93f, 1.85f, d * 0.46f + 0.008f, wingY + 0.03f, 1.75f, d * 0.46f - 0.008f, wingY + 0.03f, 1.75f)
         }
         // ---- nose: intakes, lamps
         trim(); patch(s, false, -0.62f, 0.62f, 0.235f, 0.40f, 0.004f, nx = 10)
@@ -319,15 +347,15 @@ internal class Vehicles(private val m: Mesh) {
 
     fun playerTail() {
         val s = coupe
-        // one continuous bar with a brighter core and two corner blocks
+        // a light signature: a hairline across the car, a bracket round each lamp and slim slats inside it
         m.color(0xff1a10); m.surface(0.7f, 0.1f, 1f)
-        patch(s, true, -0.76f, 0.76f, 0.745f, 0.768f, 0.013f, nx = 14)
+        patch(s, true, -0.36f, 0.36f, 0.790f, 0.798f, 0.013f, nx = 8, edge = false)
         mirrored { d ->
-            for (k in 0 until 3) {
-                val x = d * (0.72f - k * 0.115f)
-                patch(s, true, x - 0.045f, x + 0.045f, 0.685f, 0.728f, 0.013f, nx = 1)
-            }
+            fun bar(a: Float, b: Float, y0: Float, y1: Float, nx: Int) = patch(s, true, minOf(d * a, d * b), maxOf(d * a, d * b), y0, y1, 0.017f, nx = nx, edge = false)
+            bar(0.36f, 0.765f, 0.784f, 0.800f, 5); bar(0.751f, 0.765f, 0.690f, 0.784f, 1); bar(0.52f, 0.765f, 0.676f, 0.690f, 3)
         }
+        m.color(0xc01008); m.surface(0.7f, 0.1f, 0.86f)
+        mirrored { d -> for (k in 0 until 6) { val x = d * (0.715f - k * 0.034f); patch(s, true, x - 0.0085f, x + 0.0085f, 0.704f, 0.768f, 0.016f, skew = -d * 0.012f, nx = 1, edge = false) } }
     }
 
     // ------------------------------------------------------------------ traffic cars
@@ -373,7 +401,8 @@ internal class Vehicles(private val m: Mesh) {
         )
         mirrorsAt(0.82f, 1.01f, -0.62f)
         shut(s, -0.72f, 0.12f, 1f); shut(s, 0.27f, 0.12f, 1f); shut(s, 1.02f, 0.4f, 1f); handle(s, 0.12f); handle(s, 0.95f)
-        rearLamps(s, 0.77f, 0.44f, 0.72f, 0.865f); plate(s, 0.77f, 1)
+        paint(); shell(s, 0.80f, floatArrayOf(0.395f, 0f, 0.403f, 0.035f, 0.430f, 0.050f, 0.610f, 0.048f, 0.645f, 0.030f, 0.655f, 0f), nx = 14)
+        rearLamps(s, 0.77f, 0.44f, 0.72f, 0.865f); gloss(); patch(s, true, -0.29f, 0.29f, 0.70f, 0.84f, 0.005f, nx = 3); plate(s, 0.77f, 1)
         trim(); patch(s, true, -0.74f, 0.74f, 0.29f, 0.40f, 0.012f, nx = 8); chrome(); patch(s, true, -0.36f, 0.36f, 0.855f, 0.868f, 0.010f)
         frontEnd(s, 0.66f)
         shade(v0)
@@ -400,7 +429,8 @@ internal class Vehicles(private val m: Mesh) {
         paint(); m.bevelBox(0f, 1.475f, 1.60f, 0.56f, 0.018f, 0.12f, 0.012f)
         mirrorsAt(0.82f, 1.07f, -0.68f)
         shut(s, -0.76f, 0.12f, 1f); shut(s, 0.30f, 0.12f, 1f); handle(s, 0.14f); handle(s, 0.92f)
-        rearLamps(s, 0.76f, 0.56f, 0.72f, 0.96f); plate(s, 0.72f, 2)
+        paint(); shell(s, 0.79f, floatArrayOf(0.455f, 0f, 0.463f, 0.036f, 0.490f, 0.052f, 0.655f, 0.049f, 0.690f, 0.031f, 0.700f, 0f), nx = 14)
+        rearLamps(s, 0.76f, 0.56f, 0.72f, 0.96f); gloss(); patch(s, true, -0.29f, 0.29f, 0.725f, 0.865f, 0.005f, nx = 3); plate(s, 0.795f, 2)
         trim(); patch(s, true, -0.72f, 0.72f, 0.30f, 0.46f, 0.014f, nx = 8)
         frontEnd(s, 0.72f)
         shade(v0)
@@ -428,7 +458,8 @@ internal class Vehicles(private val m: Mesh) {
         paint(); m.bevelBox(0f, 1.69f, 1.78f, 0.60f, 0.018f, 0.13f, 0.012f)
         mirrorsAt(0.86f, 1.20f, -0.70f, 1.15f)
         shut(s, -0.80f, 0.12f, 1f); shut(s, 0.24f, 0.12f, 1f); shut(s, 1.0f, 0.4f, 1f); handle(s, 0.08f); handle(s, 0.92f)
-        rearLamps(s, 0.81f, 0.60f, 0.78f, 1.06f); plate(s, 0.86f, 3)
+        paint(); shell(s, 0.84f, floatArrayOf(0.590f, 0f, 0.598f, 0.038f, 0.625f, 0.055f, 0.710f, 0.052f, 0.745f, 0.033f, 0.755f, 0f), nx = 14)
+        rearLamps(s, 0.81f, 0.60f, 0.78f, 1.06f); gloss(); patch(s, true, -0.30f, 0.30f, 0.79f, 0.93f, 0.005f, nx = 3); plate(s, 0.86f, 3)
         trim(); patch(s, true, -0.80f, 0.80f, 0.37f, 0.60f, 0.016f, nx = 8); chrome(); patch(s, true, -0.45f, 0.45f, 0.42f, 0.46f, 0.022f)
         frontEnd(s, 0.86f)
         shade(v0)

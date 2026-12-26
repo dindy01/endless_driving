@@ -59,7 +59,10 @@ class HudView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
     }
     private val chevron = Path().apply { moveTo(-3.5f, -7f); lineTo(3.5f, 0f); lineTo(-3.5f, 7f) }
     private val shieldIcon = Path().apply { moveTo(0f, -9f); lineTo(8f, -6f); lineTo(8f, 0f); cubicTo(8f, 5f, 4f, 8.5f, 0f, 10f); cubicTo(-4f, 8.5f, -8f, 5f, -8f, 0f); lineTo(-8f, -6f); close() }
+    private val veil = Paint().apply { shader = android.graphics.LinearGradient(0f, 0f, 0f, 130f * d, 0x66060A12, 0x00060A12, android.graphics.Shader.TileMode.CLAMP) }
     private val numText = Paint(text)
+    /** Film rendering steps the HUD at a fixed rate; 0 = real time. */
+    var fixedStep = 0f
     private var hint = 1f; private var lastCoins = 0; private var coinPulse = 0f; private var shownScore = 0f; private var lastDraw = 0L
 
     private fun icon(canvas: Canvas, p: Path, x: Float, y: Float, scale: Float, paint: Paint) {
@@ -179,8 +182,15 @@ class HudView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
         val now = System.nanoTime()
         val dt = if (lastDraw == 0L) 0f else ((now - lastDraw) * 1e-9f).coerceIn(0f, 0.1f)
         lastDraw = now
+        return paint(canvas, c, w, if (fixedStep > 0f) fixedStep else dt)
+    }
+
+    private fun paint(canvas: Canvas, c: GameController, w: World, dt: Float) {
         val left = insetL + 22f * d
         val top = insetT + 16f * d
+
+        // a soft veil keeps white figures readable against a bright sky
+        canvas.drawRect(0f, 0f, width.toFloat(), 130f * d, veil)
 
         // ---- score and coins, top left
         if (w.score < shownScore || shownScore == 0f) shownScore = w.score.toFloat() else shownScore += (w.score - shownScore) * (1f - kotlin.math.exp(-dt * 14f)) + 0.01f

@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
     private fun vis(on: Boolean) = if (on) View.VISIBLE else View.GONE
 
     private fun showMenu() {
-        findViewById<TextView>(R.id.txtMenuBest).text = getString(R.string.best_fmt, fmt(settings.best))
+        findViewById<TextView>(R.id.txtMenuBest).apply { text = getString(R.string.best_fmt, fmt(settings.best)); visibility = vis(settings.best > 0) }
         controller.showAttract()
         show(Screen.MENU)
     }

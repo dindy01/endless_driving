@@ -203,7 +203,7 @@ def leaf_cluster(s, seed, n, L, W, droop=0.0):
         x = np.clip(c + np.cos(a) * rad, L, s - L); y = np.clip(c + np.sin(a) * rad, L, s - L)
         ang = a + r.uniform(-1.1, 1.1)
         if droop: ang = ang * (1 - droop) + np.pi / 2 * droop
-        v = .34 + .50 * z + r.uniform(-.07, .07)
+        v = .44 + .42 * z + r.uniform(-.06, .06)
         k = r.uniform(.75, 1.2)
         p.leaf(x, y, ang, L * k, W * k * r.uniform(.6, 1), v, np.clip(z * .8 + r.uniform(-.2, .25), 0, 1))
     return p.get()
@@ -290,8 +290,8 @@ def make_foliage():
     W, H = 2048, 1024
     a = np.zeros((H, W, 4))
     a[0:512, 0:1024] = spruce_skirt(1024, 512)
-    a[0:512, 1024:1536] = leaf_cluster(512, 5, 1050, 25, 9.5)
-    a[0:512, 1536:2048] = leaf_cluster(512, 9, 1300, 18, 7, droop=.35)
+    a[0:512, 1024:1536] = leaf_cluster(512, 5, 900, 31, 14)
+    a[0:512, 1536:2048] = leaf_cluster(512, 9, 1150, 24, 11, droop=.35)
     a[512:, 0:512] = grass(512, 11, 120, .45, .95, 3.4)
     a[512:, 512:1024] = grass(512, 12, 74, .5, .97, 2.4, seedheads=20)
     a[512:, 1024:1536] = lupin(512, 13)

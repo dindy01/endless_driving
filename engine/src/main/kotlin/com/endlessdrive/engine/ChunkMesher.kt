@@ -173,7 +173,7 @@ class ChunkMesher(private val models: Models) {
     private fun verge(road: Road) {
         val rows = SAMPLES / 2 + 1
         val nc = COLS.size
-        for (side in intArrayOf(-1, 1)) {
+        for (side in SIDES) {
             for (r in 0 until rows) {
                 val j = r * 2
                 for (c in 0 until nc) {
@@ -222,8 +222,8 @@ class ChunkMesher(private val models: Models) {
     private fun rails() {
         val b = mesh
         val x0 = Cfg.RAIL_X + 0.05f
-        b.color(0xa3a9ad); b.surface(0.62f, 0.42f)
-        for (side in intArrayOf(-1, 1)) {
+        b.color(0x8b9196); b.surface(0.55f, 0.34f)
+        for (side in SIDES) {
             for (face in 0..1) {
                 val base = b.nv
                 val np = RAIL_Y.size
@@ -235,7 +235,7 @@ class ChunkMesher(private val models: Models) {
                     val l = 1f / sqrt(dy * dy + dox * dox)
                     val s = if (face == 0) -1f else 1f
                     val nl = s * dy * l * side; val nyy = -s * dox * l * -1f
-                    b.surface(0.62f, 0.42f, 0f, if (face == 0) 0.75f + 0.25f * k / (np - 1) else 0.45f)
+                    b.surface(0.55f, 0.34f, 0f, if (face == 0) 0.55f + 0.45f * k / (np - 1) else 0.40f)
                     b.vert(px[j] + rx[j] * x, py[j] + RAIL_Y[k], pz[j] + rz[j] * x, rx[j] * nl, nyy, rz[j] * nl)
                 }
                 for (j in 0 until SAMPLES) for (k in 0 until np - 1) {
@@ -248,7 +248,7 @@ class ChunkMesher(private val models: Models) {
 
     private fun posts() {
         val x0 = Cfg.RAIL_X + 0.05f
-        for (side in intArrayOf(-1, 1)) {
+        for (side in SIDES) {
             for (j in 0 until SAMPLES step 2) at(Models.RAIL_POST, j, x0 * side, 0f, if (side > 0) 0f else 3.1415927f)
             at(Models.MARKER, 6, (Cfg.RAIL_X + 0.75f) * side, -0.12f, 0f)
         }
@@ -317,7 +317,7 @@ class ChunkMesher(private val models: Models) {
         val lakeSide = terrain.lakeSide
         val lakeNow = lakeHere(8)
         if (town > 0.5f) {
-            for (side in floatArrayOf(-1f, 1f)) {
+            for (side in SIDES_F) {
                 val water = side == lakeSide && lakeNow
                 val rows = if (water) 1 else 2
                 for (r in 0 until rows) {
@@ -341,7 +341,7 @@ class ChunkMesher(private val models: Models) {
                 ground(8f, 44f * side)
                 if (hs < 0.4f && hy > Terrain.LAKE_Y + 1.5f) { mesh.place(hx, hy + 0.3f, hz, rng.range(-0.5f, 0.5f) - heading(8) + 1.3f); put(Models.BARN, 0.55f, 0.13f, 0.10f) }
             }
-            for (sd in floatArrayOf(-1f, 1f)) {
+            for (sd in SIDES_F) {
                 if (sd == lakeSide && lakeNow) continue
                 for (q in 0 until 4) { // fence follows the ground, 8 m per piece
                     val j = q * 4 + 2
@@ -381,7 +381,7 @@ class ChunkMesher(private val models: Models) {
         while (a < 60f) {
             var s = rng.range(0f, step)
             while (s < 32f) {
-                for (side in floatArrayOf(-1f, 1f)) {
+                for (side in SIDES_F) {
                     val lat = (a + rng.range(-0.45f, 0.45f) * step) * side
                     val j = ((s + rng.range(-0.4f, 0.4f) * step) / 2f).coerceIn(0f, 15.99f)
                     val u = rng.nextFloat(); val v = rng.nextFloat(); val w = rng.nextFloat(); val yaw = rng.range(0f, 6.28f)
@@ -491,7 +491,7 @@ class ChunkMesher(private val models: Models) {
         ox = f.x; oz = f.z
         chunk.originX = ox; chunk.originZ = oz; chunk.index = index
         val rows = FAR_ROWS + 1; val nc = FAR_COLS.size
-        for (side in intArrayOf(-1, 1)) {
+        for (side in SIDES) {
             for (r in 0 until rows) {
                 val s = base + r * (FAR_LENGTH / FAR_ROWS).toDouble()
                 frame(road, s, f)
@@ -522,7 +522,7 @@ class ChunkMesher(private val models: Models) {
             val step = (7.2f + a * 0.013f) / sqrt(q.scenery)
             var s = 0f
             while (s < FAR_LENGTH) {
-                for (side in floatArrayOf(-1f, 1f)) {
+                for (side in SIDES_F) {
                     val jx = (a + rng.range(-0.45f, 0.45f) * step) * side; val js = s + rng.range(-0.45f, 0.45f) * step
                     val u = rng.nextFloat(); val v = rng.nextFloat(); val w = rng.nextFloat(); val g = rng.nextFloat()
                     val ss = base + js.coerceIn(0f, FAR_LENGTH.toFloat())
@@ -539,7 +539,7 @@ class ChunkMesher(private val models: Models) {
                     val conifer = 0.42f + 0.40f * terrain.forest + 0.25f * ss(20f, 90f, y)
                     val kind = if (v < conifer) (if (w < 0.6f) Flora.SPRUCE else Flora.FIR) else (if (w < 0.6f) Flora.BIRCH else Flora.MAPLE)
                     // the coarse mesh sits a little below the true surface on convex slopes
-                    add(farKind[kind], kind, (x - ox).toFloat(), y - 0.5f, (rz0 - oz).toFloat(), (0.66f + 0.6f * g) * (1f + a * 0.0004f), 0.9f + 0.25f * u / 1f, g, v, 0f)
+                    add(farKind[kind], kind, (x - ox).toFloat(), y - 0.5f, (rz0 - oz).toFloat(), (0.50f + 0.95f * g * g + 0.12f * v) * (1f + a * 0.0004f), 0.9f + 0.25f * u / 1f, g, v, 0f)
                 }
                 s += step
             }
@@ -582,6 +582,7 @@ class ChunkMesher(private val models: Models) {
             0.52f, 0.13f, 0.10f, 0.80f, 0.60f, 0.27f, 0.90f, 0.89f, 0.85f, 0.35f, 0.45f, 0.53f, 0.50f, 0.12f, 0.10f, 0.88f, 0.86f, 0.80f, 0.42f, 0.47f, 0.36f,
         )
         /** Foliage tint ranges per kind (sRGB): spruce, fir, birch, maple, bush. */
+        private val SIDES = intArrayOf(-1, 1); private val SIDES_F = floatArrayOf(-1f, 1f)
         private val LEAF = floatArrayOf(
             0.27f, 0.36f, 0.24f, 0.34f, 0.42f, 0.26f,
             0.23f, 0.34f, 0.27f, 0.30f, 0.40f, 0.30f,

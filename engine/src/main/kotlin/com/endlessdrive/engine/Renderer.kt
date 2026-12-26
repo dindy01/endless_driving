@@ -137,7 +137,7 @@ class Renderer(quality: Quality) {
         pSolid = prog(Shaders.SOLID_VS, Shaders.SOLID_FS, std)
         pBubble = prog(Shaders.SOLID_VS, Shaders.BUBBLE_FS, std)
         pRoad = prog(Shaders.SOLID_VS, Shaders.ROAD_FS, std)
-        pLand = prog(Shaders.SOLID_VS, Shaders.LAND_FS, std)
+        pLand = prog(Shaders.LAND_VS, Shaders.LAND_FS, std)
         pSolidSh = prog(Shaders.SOLID_VS, Shaders.SHADOW_FS, std)
         pPlant = prog(Shaders.PLANT_VS, Shaders.PLANT_FS, inst)
         pBake = prog(Shaders.PLANT_VS, Shaders.BAKE_FS, inst)
@@ -505,7 +505,11 @@ class Renderer(quality: Quality) {
 
     // ------------------------------------------------------------------ streaming
 
+    /** CPU nanoseconds spent building geometry in the last frame. */
+    var streamNanos = 0L; private set
+
     private fun streamChunks(world: World) {
+        val t0 = System.nanoTime()
         val gen = world.road.generation
         val first = floor((world.s - 40.0) / ChunkMesher.LENGTH).toInt()
         val count = minOf(MAX_CHUNKS, ((quality.drawDistance + 40f) / ChunkMesher.LENGTH).toInt() + 1)
@@ -536,6 +540,7 @@ class Renderer(quality: Quality) {
             }
         }
         lakeNear = true
+        streamNanos = System.nanoTime() - t0
     }
 
     private fun live(c: Chunk) = c.generation == boundGen && c.index >= 0
@@ -876,7 +881,7 @@ class Renderer(quality: Quality) {
             locate(world, o.s, o.x, 0f)
             if (shade && !visible(ox, oz, 5f)) continue
             val fade = if (mode == NONE) ss(quality.drawDistance, quality.drawDistance * 0.9f, ds) else 1f
-            if (shade) u4(U_MODE, fade, 0f, if (mode == MIRROR) 1f else 0f, 0f)
+            if (shade) u4(U_MODE, fade, 0f, if (mode == MIRROR) 1f else 0f, (Math.floorMod(o.id, 5)).toFloat())
             if (Kind.isVehicle(o.kind)) {
                 val body = bodyOf(o); val c = o.color * 3
                 if (shade) u4(U_TINT, Models.PAINT[c], Models.PAINT[c + 1], Models.PAINT[c + 2], EMIT)
@@ -892,7 +897,7 @@ class Renderer(quality: Quality) {
             }
         }
         if (shade) { u4(U_TINT, 1f, 1f, 1f, 1.0f); u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f) }
-        for (p in world.pickups) {
+        if (shade) for (p in world.pickups) {          // no cast shadow: from a low sun it reads as a hole in the road
             if (!p.active) continue
             val ds = (p.s - world.s).toFloat()
             if (ds > minOf(dd, 330f) || ds < -8f) continue
@@ -946,15 +951,16 @@ class Renderer(quality: Quality) {
             val ds = (o.s - world.s).toFloat()
             if (ds > 220f || ds < -12f) continue
             locate(world, o.s, o.x, 0.018f)
-            contact(o.halfW * 1.12f, o.halfL * 1.05f, if (Kind.isVehicle(o.kind)) 0.80f else 0.45f)
+            contact(o.halfW * 1.06f, o.halfL * 1.03f, if (Kind.isVehicle(o.kind)) 0.80f else 0.45f)
         }
         locate(world, world.s, world.x, 0.018f)
-        contact(Cfg.PLAYER_HALF_W * 1.12f, Cfg.PLAYER_HALF_L * 1.04f, 0.82f)
+        contact(Cfg.PLAYER_HALF_W * 1.06f, Cfg.PLAYER_HALF_L * 1.02f, 0.82f, carYaw(world) + (if (world.state == World.CRASHING || world.state == World.OVER) world.spin else 0f))
     }
 
-    private fun contact(hw: Float, hl: Float, a: Float) {
+    private fun contact(hw: Float, hl: Float, a: Float, yaw: Float = 0f) {
+        val c = cosH * cos(yaw) - sinH * sin(yaw); val s = sinH * cos(yaw) + cosH * sin(yaw)
         batch.color(0f, 0f, 0f, a * (1f - 0.35f * env.rain), 0f)
-        batch.quad(ox, oy + 0.0008f * abs(oz), oz, cosH * hw, 0f, sinH * hw, sinH * hl, slope * hl, -cosH * hl)
+        batch.quad(ox, oy + 0.0008f * abs(oz), oz, c * hw, 0f, s * hw, s * hl, slope * hl, -c * hl)
     }
 
     private fun billboard(x: Float, y: Float, z: Float, rx: Float, ry: Float = rx) {

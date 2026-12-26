@@ -73,21 +73,25 @@ vec4 finish(vec3 c) {
 uniform sampler2DShadow uShadow;
 uniform mat4 uShadowM[2];
 float tap(vec2 uv, float z) { return texture(uShadow, vec3(uv, z)); }
-float shadow(vec3 p, vec3 n) {
-  if (SHK.w <= 0.0) return 1.0;
-  float d = length(p);
-  vec3 q = p + n * (0.03 + 0.0006 * d);
-  vec3 c = (uShadowM[0] * vec4(q, 1.0)).xyz;
-  float i = 0.0; float k = 0.75;
-  if (max(abs(c.x), abs(c.y)) > 0.97) { q = p + n * 0.22; c = (uShadowM[1] * vec4(q, 1.0)).xyz; i = 1.0; k = 0.7; }
+float cascade(int i, vec3 q, float k) {
+  vec3 c = (uShadowM[i] * vec4(q, 1.0)).xyz;
   float m = max(abs(c.x), abs(c.y));
   if (m > 0.99) return 1.0;
-  vec2 uv = vec2((c.x * 0.5 + 0.5 + i) * 0.5, c.y * 0.5 + 0.5);
+  vec2 uv = vec2((c.x * 0.5 + 0.5 + float(i)) * 0.5, c.y * 0.5 + 0.5);
   vec2 t = vec2(SHK.x * 0.5, SHK.x) * k;
   float z = c.z * 0.5 + 0.5 - 0.0006;
   float s = tap(uv + t * vec2(-0.35, -1.0), z) + tap(uv + t * vec2(1.0, -0.35), z) + tap(uv + t * vec2(0.35, 1.0), z) + tap(uv + t * vec2(-1.0, 0.35), z);
   s *= 0.25;
-  if (i > 0.5) s = mix(s, 1.0, smoothstep(0.80, 0.99, m));
+  return i == 1 ? mix(s, 1.0, smoothstep(0.55, 0.98, m)) : s;     // the far edge fades to full light, it never shows as a line
+}
+float shadow(vec3 p, vec3 n) {
+  if (SHK.w <= 0.0) return 1.0;
+  vec3 q = p + n * (0.03 + 0.0006 * length(p));
+  vec3 c = (uShadowM[0] * vec4(q, 1.0)).xyz;
+  float w = smoothstep(0.78, 0.97, max(abs(c.x), abs(c.y)));
+  float s = 0.0;
+  if (w < 1.0) s = cascade(0, q, 0.75) * (1.0 - w);
+  if (w > 0.0) s += cascade(1, p + n * 0.22, 0.7) * w;
   return mix(1.0, s, SHK.w);
 }
 vec3 locals(vec3 p, vec3 n) {
@@ -150,29 +154,60 @@ void main() {
 }
 """
 
+    /** Beyond 2.4 km the land sinks below the horizon: new slabs rise slowly into view instead of appearing. Returns how far. */
+    private const val SINK = "float sink(vec3 p) { return max(p.y + CAM.y + 18.0, 0.0) * smoothstep(2400.0, 3500.0, length(p.xz)); }\n"
+    const val LAND_VS = HEAD + SINK + """
+in vec3 aPos; in vec3 aNormal; in vec2 aUv; in vec4 aColor; in vec4 aSurf;
+uniform mat4 uVP; uniform mat4 uModel;
+out vec3 vP; out vec3 vN; out vec2 vUv; out vec4 vC; out vec4 vS; out vec3 vL;
+void main() {
+  vec4 w = uModel * vec4(aPos, 1.0);
+  float k = sink(w.xyz); w.y -= k;
+  vP = w.xyz; vN = (uModel * vec4(aNormal, 0.0)).xyz; vUv = vec2(k, 0.0); vC = aColor; vS = aSurf; vL = aPos;
+  gl_Position = uVP * w;
+}
+"""
+
     const val SOLID_FS = HEAD + LIB + LIGHT + MIRROR + """
 in vec3 vP; in vec3 vN; in vec2 vUv; in vec4 vC; in vec4 vS; in vec3 vL;
 uniform sampler2D uDecal;
 uniform vec4 uTint;   // rgb tint, a = emission gain
-uniform vec4 uMode;   // x = screen-door opacity, z = simple (reflection pass), w = damp dirt
+uniform vec4 uMode;   // x = screen-door opacity, z = simple (reflection pass), w = number plate shift
 out vec4 o;
+float wpY(vec3 p) { return p.y + CAM.y; }
 void main() {
   if (uMode.x < 1.0 && ign(gl_FragCoord.xy) > uMode.x) discard;
   if (dot(vP, CLIP.xyz) < CLIP.w) discard;
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(vP);
   vec3 alb = vC.rgb;
-  if (vUv.x >= 0.0) alb *= texture(uDecal, vUv).rgb;
+  if (vUv.x >= 0.0) {
+    vec2 uv = vUv;
+    if (uMode.w > 0.0 && uv.x > 0.875 && uv.y > 0.2187 && uv.y < 0.375) uv.y = 0.21875 + mod(uv.y - 0.21875 + uMode.w * 0.03125, 0.15625);   // every car its own plate
+    alb *= texture(uDecal, uv).rgb;
+  }
+  if (abs(vS.y - 0.0118) < 0.002) {                                    // painted weatherboard
+    float by = fract(wpY(vP) / 0.17), bw = fwidth(wpY(vP) / 0.17);
+    alb *= 1.0 - 0.30 * smoothstep(0.16 + bw, 0.0, by) * smoothstep(0.9, 0.25, bw) + 0.05 * (by - 0.5) * smoothstep(0.9, 0.25, bw);
+  }
   alb = lin(alb) * mix(vec3(1.0), lin(uTint.rgb), vC.a);
   float ao = vS.w, gloss = vS.x, refl = vS.y;
   float em = vS.z < 0.5 ? vS.z * 2.0 * smoothstep(0.35, 0.8, NIGHT) : (vS.z - 0.5) * 2.0;
   float nl = max(dot(n, SUN), 0.0);
   float sh = nl > 0.0 && uMode.z < 0.5 ? shadow(vP, n) : 1.0;
   vec3 c = alb * (1.0 - refl * 0.35) * (SUNCOL * nl * sh + ambient(n) * ao + locals(vP, n));
+  if (refl > 0.7 && refl < 0.9 && gloss > 0.9) c *= 0.18;               // house windows: dark rooms by day
   if (uMode.z < 0.5 && gloss > 0.3) {
     vec3 r = reflect(v, n);
     float fr = pow(1.0 - max(-dot(v, n), 0.0), 5.0);
-    float k = refl * (0.10 + 0.90 * fr) + refl * refl * 0.12;
+    float k = refl * (0.17 + 0.83 * fr) + refl * refl * 0.12;
+    if (refl > 0.9) {
+      // behind the glass: a dark cabin with headrests, seen with parallax; clearer when looked at straight on
+      vec3 q = vL + v * 0.55;
+      float hr = smoothstep(0.16, 0.11, abs(abs(q.x) - 0.36)) * smoothstep(0.02, -0.03, q.y - 1.06) + smoothstep(0.62, 0.56, abs(q.x)) * smoothstep(0.02, -0.03, q.y - 0.88);
+      c = mix(vec3(0.030, 0.033, 0.036), vec3(0.007), clamp(hr, 0.0, 1.0)) * (ambient(vec3(0.0, 1.0, 0.0)) * 1.2 + SUNCOL * sh * 0.25);
+      k = 0.13 + 0.87 * fr;
+    }
     float occ = mix(ao, 1.0, 0.25) * mix(0.55, 1.0, smoothstep(-0.2, 0.3, r.y));
     c = c * (1.0 - k * 0.6) + mirrorSky(r, (1.0 - gloss) * 0.5) * k * occ;
     vec3 h = normalize(SUN - v);
@@ -227,7 +262,7 @@ void main() {
   // polished wheel tracks and the oil line between them
   float lx = ax - 1.75;
   float tracks = exp(-pow((abs(lx) - 0.76) / 0.30, 2.0));
-  alb *= 1.0 - 0.13 * tracks * (0.6 + 0.8 * b.r);
+  alb *= 1.0 - 0.20 * tracks * (0.6 + 0.8 * b.r);
   alb *= 1.0 - 0.10 * exp(-lx * lx * 9.0) * (0.4 + b.g);
   // repaired trenches: a darker rectangle with a tar seam, one lane wide, every so often
   float cell = floor(s / 40.0); float r = h1(cell + floor(x * 0.2857 + 10.0) * 17.0);
@@ -237,9 +272,12 @@ void main() {
     float in0 = smoothstep(-ws, ws, ds) * smoothstep(-w, w, dx);
     float seam = in0 * (1.0 - smoothstep(0.02, 0.05 + w, min(ds, dx)));
     alb = mix(alb, 0.070 * (0.7 + 0.6 * grain), in0 * 0.75);
-    alb = mix(alb, 0.018, seam * 0.8);
+    alb = mix(alb, 0.040, seam * 0.55);
   }
   alb = mix(alb, 0.022, clamp(b.b * 1.2, 0.0, 1.0) * 0.55 * step(ax, 3.6) * smoothstep(80.0, 20.0, dist));
+  // tar-sealed cracks wander across the lanes
+  float ck = abs(texture(uRoadTex, vec2(x * 0.045 + 0.2, s * 0.021)).g - 0.5 + (b.r - 0.5) * 0.25);
+  alb = mix(alb, 0.030, smoothstep(0.012 + w * 0.12, 0.004, ck) * smoothstep(0.52, 0.60, b2.r) * 0.55 * step(ax, 3.3) * smoothstep(70.0, 15.0, dist));
   // construction joint along the centre
   alb *= 1.0 - 0.35 * band(x, 0.11, 0.012, w) * smoothstep(50.0, 10.0, dist);
   // shoulder: older, paler, gritty towards the rail
@@ -303,10 +341,9 @@ uniform sampler2D uGround; uniform sampler2D uMount; uniform sampler2D uNoise;
 uniform vec4 uMode; uniform vec4 uTint;   // uTint.xy = shift of the mountain map
 out vec4 o;
 void main() {
-  vec3 wp = vP + CAM;
   if (dot(vP, CLIP.xyz) < CLIP.w) discard;
+  vec3 wp = vP + CAM; wp.y += vUv.x;          // colours belong to the true height
   float dist = length(vP);
-  if (dist > 3150.0 && ign(gl_FragCoord.xy) < (dist - 3150.0) / 450.0) discard;   // slabs dissolve in at the horizon
   vec3 n = normalize(vN);
   vec4 t1 = texture(uGround, wp.xz * 0.3125);
   vec4 t2 = texture(uGround, wp.xz * 0.0703125);
@@ -318,11 +355,15 @@ void main() {
   vec3 gA = vec3(0.060, 0.115, 0.024), gB = vec3(0.112, 0.160, 0.034), gD = vec3(0.250, 0.215, 0.080);
   vec3 g = mix(gA, gB, clamp(macro * 0.9 + 0.5 * (macro2 - 0.35), 0.0, 1.0));
   g = mix(g, gD, clamp(vC.g * 0.95 + (macro2 - 0.5) * 0.45, 0.0, 1.0));
-  g *= 0.50 + 0.95 * blade;
+  // mown strips where the hay is ripe, thin worn patches elsewhere
+  float mow = sin((wp.x * 0.86 + wp.z * 0.5) * 1.05 + (t3.g - 0.5) * 3.0);
+  g *= 1.0 + 0.13 * smoothstep(-0.25, 0.25, mow) * smoothstep(0.25, 0.6, vC.g) * smoothstep(420.0, 120.0, dist);
+  g = mix(g, vec3(0.135, 0.110, 0.062), smoothstep(0.60, 0.74, texture(uGround, wp.xz * 0.034 + 0.7).a) * 0.45);
+  g *= 0.45 + 1.05 * mix(blade, texture(uGround, wp.zx * 0.0234375 + 0.2).r, 0.35);
   // ---- forest: litter close by, a dark canopy of its own far away
   vec3 litter = mix(vec3(0.052, 0.046, 0.024), vec3(0.050, 0.080, 0.022), clamp(macro2 * 1.5 - 0.3, 0.0, 1.0)) * (0.45 + 1.0 * t2.g);
   vec3 canopy = mix(vec3(0.020, 0.040, 0.017), vec3(0.040, 0.066, 0.022), macro2) * (0.45 + 1.1 * t2.r);
-  float far = smoothstep(120.0, 420.0, dist);
+  float far = smoothstep(70.0, 260.0, dist);
   vec3 c = mix(g, mix(litter, canopy, far), smoothstep(0.15, 0.85, vC.r + (macro2 - 0.5) * 0.5) * mix(0.75, 0.96, far));
   // ---- gravel edge, sand by the water
   float gr = smoothstep(0.35, 0.65, vC.b + (t1.g - 0.5) * 0.7);
@@ -386,20 +427,21 @@ void main() {
   // grass glows a little when looking into the sun
   float back = pow(max(dot(normalize(vP), SUN), 0.0), 4.0) * (1.0 - bare) * (1.0 - snowy) * (1.0 - gr);
   col += c * SUNCOL * sh * back * 0.5;
-  o = finish(fogged(col, vP));
+  col = fogged(col, vP);
+  o = finish(col);
 }
 """
 
     // ------------------------------------------------------------------ plants (instanced)
 
-    const val PLANT_VS = HEAD + """
+    const val PLANT_VS = HEAD + SINK + """
 in vec3 aPos; in vec3 aNormal; in vec2 aUv; in vec4 aColor; in vec4 aSurf;
 in vec4 iA; in vec4 iB; in vec4 iC;
 uniform mat4 uVP; uniform vec4 uOrigin;  // w = 1: camera-facing card
 uniform vec4 uGrass;                     // x = reach in metres (0 = tree), y = sway
 out vec3 vP; out vec3 vN; out vec2 vUv; out vec4 vC; out vec3 vT; out float vFade; flat out int vAcc; out float vRnd;
 void main() {
-  vec3 b = iA.xyz + uOrigin.xyz;
+  vec3 b = iA.xyz + uOrigin.xyz; b.y -= sink(b);
   float sc = iA.w;
   vFade = iB.w;
   if (uGrass.x > 0.0) {
@@ -444,14 +486,16 @@ out vec4 o;
 const vec3 ACC[8] = vec3[8](vec3(0.30, 0.225, 0.17), vec3(0.32, 0.25, 0.20), vec3(0.74, 0.72, 0.68), vec3(0.34, 0.27, 0.22),
   vec3(0.50, 0.30, 0.78), vec3(0.93, 0.92, 0.88), vec3(0.95, 0.76, 0.18), vec3(0.80, 0.70, 0.42));
 void main() {
-  if (vFade < 1.0) { float k = ign(gl_FragCoord.xy); if (vFade >= 0.0 ? k > vFade : k < -vFade) discard; }
+  if (vFade < 1.0) { float k = ign(gl_FragCoord.xy); if (vFade >= 0.0 ? k > vFade * 2.0 : k < -vFade * 2.0 - 1.0) discard; }   // the new level is complete before the old one leaves
   if (dot(vP, CLIP.xyz) < CLIP.w) discard;
   vec4 t = leafTexel(vUv, vC);
   float a = t.a;
+  vec3 v = normalize(vP);
+  // leaf cards seen edge-on turn into smeared shards: let them go
+  if (vAcc >= 2 && vC.b < 0.5 && uCut.w < 0.5) a *= smoothstep(0.10, 0.34, abs(dot(normalize(cross(dFdx(vP), dFdy(vP))), v)));
   if (uCut.y > 0.5) { a = clamp((a - uCut.x) / max(fwidth(a), 0.02) + 0.5, 0.0, 1.0); if (a < 0.02) discard; }
   else if (a < uCut.x) discard;
   vec3 n = normalize(vN);
-  vec3 v = normalize(vP);
   vec3 base = lin(vT);
   vec3 tip = base * vec3(1.34, 1.30, 1.05) + vec3(0.006, 0.008, 0.0);
   vec3 alb = mix(base * 0.72, tip, t.g) * (0.25 + 1.45 * t.r);
@@ -520,13 +564,13 @@ void main() {
   vec3 n = normalize(vec3(s.x * 0.34, 1.0, s.y * 0.34));
   float nv = max(-dot(v, n), 0.02);
   float fr = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
-  fr = mix(fr, 0.62, smoothstep(300.0, 1500.0, d) * 0.6 * ruffle);
+  fr = mix(fr, 0.55, smoothstep(300.0, 1500.0, d) * 0.6 * ruffle) * mix(0.80, 1.0, smoothstep(30.0, 260.0, d));
   vec3 r = reflect(v, n); r.y = abs(r.y);
   vec3 m = mirrorSky(r, 0.02);
   if (uMode.w > 0.5) {
     vec2 uv = gl_FragCoord.xy * SCREEN.xy + vec2(s.x * 0.05, -abs(s.y) * 0.16 - s.y * 0.05) * mix(1.0, 0.35, smoothstep(40.0, 500.0, d));
     vec3 q = textureLod(uRefl, clamp(uv, 0.002, 0.998), ruffle * 1.6).rgb;
-    m = q * q * 1.05 / EXPOSURE;
+    m = q * q * mix(vec3(0.74, 0.84, 0.90), vec3(0.92, 0.97, 1.0), smoothstep(60.0, 900.0, d)) / EXPOSURE;
   }
   float sh = shadow(vP, vec3(0.0, 1.0, 0.0));
   // body colour: peat-dark near, blue-green further out, lit by sky and sun

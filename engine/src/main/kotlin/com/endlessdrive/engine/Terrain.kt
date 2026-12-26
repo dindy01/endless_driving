@@ -153,7 +153,7 @@ class Terrain {
         val a = abs(lat)
         val patch = noise(wx / 58.0, wz / 58.0) * 0.65f + noise(wx / 21.0, wz / 21.0) * 0.35f
         val cover = forest * 0.95f + fields * 0.16f + town * 0.22f + ss(60f, 170f, a) * (fields + town) * 0.62f
-        var d = ss(0.72f - 0.62f * cover, 0.92f - 0.62f * cover, patch)
+        var d = ss(0.75f - 0.62f * cover, 0.86f - 0.62f * cover, patch)
         d *= ss(LAKE_Y + 0.9f, LAKE_Y + 2.4f, y) * (1f - ss(210f, 330f, y + 60f * (patch - 0.5f))) * (1f - ss(0.75f, 1.15f, slope))
         return d
     }
