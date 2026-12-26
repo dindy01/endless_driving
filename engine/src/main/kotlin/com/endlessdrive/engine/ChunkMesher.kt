@@ -309,7 +309,7 @@ class ChunkMesher(private val models: Models) {
             chunk.lampCount = 1
         }
         // signs
-        signHere = false
+        signHere = false; lotCount = 0
         if (index > 4 && index % 23 == 11) at(Models.GANTRY, 8, 0f, 0f, 0f)
         else if (rng.chance(0.22f)) {
             val id = when (rng.nextInt(5)) { 0, 1 -> Models.SPEED_SIGN; 2 -> Models.SCENIC_SIGN; 3 -> Models.PARK_SIGN; else -> Models.CURVE_SIGN }
@@ -334,6 +334,7 @@ class ChunkMesher(private val models: Models) {
                     val yaw = -heading(j.toInt()) + (if (side > 0) -1.5707964f else 1.5707964f) + rng.range(-0.18f, 0.18f)
                     mesh.place(hx, hy + (if (hs > 0.15f) 0.45f else 0.15f), hz, yaw + if (rng.chance(0.3f)) 1.5707964f * side else 0f)
                     val white = id == Models.CHURCH
+                    reserve(if (white) 9.5f else 7.2f)
                     put(id, if (white) 0.93f else WALLS[k], if (white) 0.92f else WALLS[k + 1], if (white) 0.88f else WALLS[k + 2])
                 }
             }
@@ -341,7 +342,7 @@ class ChunkMesher(private val models: Models) {
             val side = -lakeSide
             if (rng.chance(0.16f)) {
                 ground(8f, 44f * side)
-                if (hs < 0.4f && hy > Terrain.LAKE_Y + 1.5f) { mesh.place(hx, hy + 0.3f, hz, rng.range(-0.5f, 0.5f) - heading(8) + 1.3f); put(Models.BARN, 0.55f, 0.13f, 0.10f) }
+                if (hs < 0.4f && hy > Terrain.LAKE_Y + 1.5f) { mesh.place(hx, hy + 0.3f, hz, rng.range(-0.5f, 0.5f) - heading(8) + 1.3f); put(Models.BARN, 0.55f, 0.13f, 0.10f); reserve(10f) }
             }
             for (sd in SIDES_F) {
                 if (sd == lakeSide && lakeNow) continue
@@ -352,7 +353,7 @@ class ChunkMesher(private val models: Models) {
                 }
                 for (q in 0 until 3) if (rng.chance(0.42f)) {
                     ground(rng.range(0f, 15.9f), rng.range(17f, 48f) * sd)
-                    if (hs < 0.35f) { mesh.place(hx, hy - 0.05f, hz, rng.range(0f, 6.28f)); put(Models.BALE) }
+                    if (hs < 0.35f) { val turn = rng.range(0f, 6.28f); if (!onLot(1f)) { mesh.place(hx, hy - 0.05f, hz, turn); put(Models.BALE) } }
                 }
             }
         }
@@ -369,12 +370,31 @@ class ChunkMesher(private val models: Models) {
             ground(rng.range(0f, 15.9f), lat * sd)
             if (hy < Terrain.LAKE_Y - 1.2f) continue
             val sc = rng.range(0.25f, 1f).let { it * it } * 1.7f + 0.25f
-            mesh.place(hx, hy - sc * 0.22f, hz, rng.range(0f, 6.28f), sc, sc * rng.range(0.7f, 1.05f))
-            put(if (rng.chance(0.5f)) Models.ROCK_A else Models.ROCK_B)
+            val turn = rng.range(0f, 6.28f); val flat = rng.range(0.7f, 1.05f); val id = if (rng.chance(0.5f)) Models.ROCK_A else Models.ROCK_B
+            if (onLot(sc)) continue
+            mesh.place(hx, hy - sc * 0.22f, hz, turn, sc, sc * flat)
+            put(id)
         }
     }
 
     private var signHere = false
+
+    // ground taken by this chunk's buildings: x, z, radius
+    private val lots = FloatArray(3 * 6); private var lotCount = 0
+    private fun reserve(radius: Float) {
+        if (lotCount == 6) return
+        val o = lotCount++ * 3
+        lots[o] = hx; lots[o + 1] = hz; lots[o + 2] = radius
+    }
+
+    /** True if something [reach] metres wide at (hx, hz) would grow into a building. */
+    private fun onLot(reach: Float): Boolean {
+        for (i in 0 until lotCount) {
+            val o = i * 3; val dx = hx - lots[o]; val dz = hz - lots[o + 1]; val r = lots[o + 2] + reach
+            if (dx * dx + dz * dz < r * r) return true
+        }
+        return false
+    }
 
     private fun plants(chunk: Chunk, q: Quality) {
         // ---- trees on a jittered grid, thinned by the terrain's density field
@@ -394,11 +414,12 @@ class ChunkMesher(private val models: Models) {
                     if (abs(lat) < 15f) d *= 0.55f                              // keep the verge open
                     if (terrain.town > 0.5f && abs(lat) < 46f) d *= 0.35f
                     if (terrain.fields > 0.5f && abs(lat) < 50f) d *= 0.4f
-                    if (u > d) { if (u < d + 0.10f && hy > Terrain.LAKE_Y + 0.8f && abs(lat) > 9.5f) tree(chunk, Flora.BUSH, v, w, yaw); continue }
+                    if (u > d) { if (u < d + 0.10f && hy > Terrain.LAKE_Y + 0.8f && abs(lat) > 9.5f && !onLot(0.5f)) tree(chunk, Flora.BUSH, v, w, yaw); continue }
                     val conifer = 0.30f + 0.62f * terrain.forest
                     val edge = if (hy < Terrain.LAKE_Y + 5f) 0.25f else 0f
                     val kind = if (v < conifer - edge) (if (w < 0.62f) Flora.SPRUCE else Flora.FIR) else (if (w < 0.62f) Flora.BIRCH else Flora.MAPLE)
-                    tree(chunk, kind, rng.nextFloat(), rng.nextFloat(), yaw)
+                    val size = rng.nextFloat(); val tint = rng.nextFloat()
+                    if (!onLot(2.6f)) tree(chunk, kind, size, tint, yaw)
                 }
                 s += step
             }
