@@ -470,9 +470,12 @@ class Renderer(quality: Quality) {
             road.frame(maxOf(1.0, world.s - 6.6 * cos(orbit)), f)
             val lat = world.x + 6.0f * sin(orbit)
             camX = f.x + cos(f.heading) * lat; camZ = f.z + sin(f.heading) * lat; camY = f.y + 1.45 + 0.25 * sin(clock * 0.083f)
-            road.frame(world.s + 3.0, f)
-            lx = f.x + cos(f.heading) * (world.x + 0.6f); lz = f.z + sin(f.heading) * (world.x + 0.6f); ly = f.y + 1.05
             fov = 44f
+            // aim left of the car, so that it always stands in the right third, clear of the menu
+            road.frame(world.s, f)
+            val cx = f.x + cos(f.heading) * world.x; val cz = f.z + sin(f.heading) * world.x
+            val aside = 0.46 * tan(fov * 0.008726646f) * outW / outH
+            lx = cx + (cz - camZ) * aside; lz = cz - (cx - camX) * aside; ly = f.y + 0.95
         } else {
             val n = world.speedNorm()
             camLat += (world.x * 0.88f - camLat) * (1f - exp(-dt * 9f))

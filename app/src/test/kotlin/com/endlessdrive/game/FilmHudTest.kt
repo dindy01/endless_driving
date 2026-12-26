@@ -40,7 +40,7 @@ class FilmHudTest {
         val d = hud.resources.displayMetrics.density
         for (part in Reel.PARTS.indices) {
             reel.begin(part)
-            val ff = ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "${w}x$h", "-r", "60", "-i", "-",
+            val ff = ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", "${w}x$h", "-r", "60", "-i", "-",
                 "-c:v", "qtrle", "$dir/hud$part.mov").redirectError(ProcessBuilder.Redirect.INHERIT).start()
             var down = false; var knob = 0f; var over = false
             ff.outputStream.use { o ->
