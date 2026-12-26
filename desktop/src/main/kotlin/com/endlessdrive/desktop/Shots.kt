@@ -1,6 +1,7 @@
 package com.endlessdrive.desktop
 
 import com.endlessdrive.core.Cfg
+import com.endlessdrive.core.Ev
 import com.endlessdrive.core.Kind
 import com.endlessdrive.core.World
 import com.endlessdrive.engine.Quality
@@ -28,6 +29,8 @@ private val W = Integer.getInteger("w", 1280)
 private val H = Integer.getInteger("h", 592)
 private val QUALITY = Quality.of(Integer.getInteger("q", 2))
 private val SEED = java.lang.Long.getLong("seed", 21L)
+/** The same preset with another number of MSAA samples (-Dmsaa=): averaging moving sub-frames smooths edges by itself. */
+private val FILMQ = QUALITY.let { q -> Integer.getInteger("msaa")?.let { Quality(q.name, q.drawDistance, q.shadowRes, it, q.post, q.reflectionRes, q.particles, q.scenery, q.grass, q.grassDistance, q.treeLod, q.rainDrops, q.maxHeight) } ?: q }
 private const val DT = 1f / 60f
 
 /** Drives like a decent human: looks ahead, changes lanes smoothly, holds a line slightly off centre. */
@@ -175,7 +178,9 @@ val SCENES = listOf("menu", "start", "day", "day2", "field", "town", "nitro", "b
 fun main(args: Array<String>) {
     if (args.getOrNull(0) == "sound") { soundtrack(args[1], args[2].toFloat()); return }
     if (args.getOrNull(0) == "filmsound") { reelSound(args[1]); return }
-    val st = Stage(W, H, QUALITY)
+    if (args.getOrNull(0) == "trailersound") { trailerSound(args[1], args.getOrElse(2) { "all" }.split(",")); return }
+    if (args.getOrNull(0) == "dry") { dry(args.getOrNull(1)?.split(",")); return }
+    val st = Stage(W, H, FILMQ)
     when (args.getOrElse(0) { "shots" }) {
         "shots" -> for (s in args.getOrNull(2)?.split(",") ?: SCENES) {
             val t = System.nanoTime()
@@ -186,6 +191,87 @@ fun main(args: Array<String>) {
         "seq" -> { st.scene(args[2]); for (i in 0 until args[3].toInt()) { st.draw(1); st.save(File(args[1], "%s_%03d.png".format(args[2], i))) } }
         "film" -> film(st, args[1], args[2].toInt(), args.getOrElse(3) { "1" }.toInt())
         "perf" -> perf(st)
+        "scout" -> scout(st, args[1], args[2].split(",").map { it.toFloat() }, args[3].toFloat())
+        "trailer" -> trailer(st, args[1], args[2].split(","), args.getOrElse(3) { "1" }.toInt(), args.getOrElse(4) { "1" }.toInt(), args.getOrElse(5) { "1" }.toInt())
+    }
+}
+
+/** The stunts without pictures: what happens when in every shot. */
+private fun dry(names: List<String>?) {
+    val tr = Trailer(World())
+    for (s in TRAILER + UPRIGHT) {
+        if (names != null && s.name !in names) continue
+        tr.begin(s); val log = StringBuilder()
+        for (i in 0 until s.frames * 8) {
+            tr.advance(Trailer.DT / 8); val e = tr.world.events; val at = " %.2f".format(tr.t)
+            if (e and Ev.NEAR_MISS != 0) log.append("$at near"); if (e and Ev.CRASH != 0) log.append("$at CRASH"); if (e and Ev.COIN != 0) log.append("$at coin")
+            if (e and Ev.SHIELD_BREAK != 0) log.append("$at smash"); if (e and Ev.NITRO != 0) log.append("$at nitro")
+        }
+        println("%-7s %3.0f km/h  x=%.2f  sim=%.2f %s".format(s.name, tr.world.speed * 3.6f, tr.world.x, tr.sim, "$log | score ${tr.world.score} near ${tr.world.nearMisses} best x${tr.world.combo.best}"))
+    }
+}
+
+/** The game's own engine and effects for every shot (no music), one file each, plus the times of what happens in them. */
+private fun trailerSound(dir: String, names: List<String>) {
+    val tr = Trailer(World()); val log = StringBuilder()
+    for (s in (TRAILER + UPRIGHT + ICON).filter { q -> names.any { it == q.name || it == "all" } }) {
+        val synth = Synth(); synth.music = false; synth.driving = true
+        tr.begin(s)
+        val warm = Wav(File("/dev/null")); repeat(180) { synth.follow(tr.world, 0); warm.step(synth) }
+        val wav = Wav(File(dir, s.name + ".wav"))
+        for (i in 0 until s.frames) {
+            var e = 0
+            repeat(8) { tr.advance(Trailer.DT / 8); e = e or tr.world.events }
+            if (e != 0) log.append("${s.name} $i $e\n")
+            synth.follow(tr.world, e); wav.step(synth)
+        }
+        wav.close()
+    }
+    File(dir, "events.txt").writeText(log.toString())
+}
+
+/** Location scouting for the trailer: the game's view after each number of seconds. */
+private fun scout(st: Stage, dir: String, at: List<Float>, env: Float) {
+    val tr = Trailer(st.world)
+    for (a in at) { tr.begin(Trailer.Shot("scout", 1, SEED, a, env)); repeat(3) { st.renderer.draw(st.world, 0.5f) }; st.save(File(dir, "s%d_%03d.png".format(SEED, a.toInt()))) }
+}
+
+/**
+ * Shots of the trailer, one lossless-looking file each. The film's motion blur is real: every frame averages (in linear light)
+ * the first [open] of [sub] simulated and rendered steps. [every] > 1 skips frames for a quick preview.
+ */
+private fun trailer(st: Stage, dir: String, names: List<String>, every: Int, sub: Int, open: Int) {
+    val toLin = IntArray(256) { (Math.pow(it / 255.0, 2.2) * 65535 + 0.5).toInt() }
+    val toByte = ByteArray(65536) { (Math.pow(it / 65535.0, 1 / 2.2) * 255 + 0.5).toInt().toByte() }
+    val frame = ByteArray(W * H * 4); val sum = IntArray(W * H * 3); val rgb = ByteArray(W * H * 3)
+    val tr = Trailer(st.world); val r = st.renderer
+    for (s in (TRAILER + UPRIGHT + ICON).filter { q -> names.any { it == q.name || it == "all" } }) {
+        tr.begin(s)
+        val free = s.cam != null
+        r.freeCamera = if (free) tr.cam else null; r.speedBlur = if (free) 0f else 0.6f; r.keepBehind = if (free) 400f else 40f; r.freeRoll = tr.roll; r.ghosting = false
+        repeat(4) { r.draw(st.world, 0.4f) }
+        val ff = ProcessBuilder("ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "${W}x$H", "-r", "${60 / every}", "-i", "-",
+            "-vf", "vflip", "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-pix_fmt", "yuv444p", "$dir/${s.name}.mp4").redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        val t0 = System.nanoTime()
+        ff.outputStream.use { o ->
+            for (i in 0 until s.frames) {
+                val show = i % every == 0
+                if (show) sum.fill(0)
+                for (k in 0 until sub) {
+                    // the picture belongs to the start of the step: draw, then move on
+                    if (show && k < open) {
+                        r.freeRoll = tr.roll; r.ghosting = false
+                        if (open > 1) { r.jitterX = ((k + 0.5f) * 0.7548777f) % 1f - 0.5f; r.jitterY = ((k + 0.5f) * 0.5698403f) % 1f - 0.5f }
+                        r.draw(st.world, Trailer.DT * s.rate(tr.t) / sub * (if (k == 0) 1f + (sub - open) + (every - 1) * sub else 1f)); st.pixels(frame)
+                        for (p in 0 until W * H) { sum[p * 3] += toLin[frame[p * 4].toInt() and 255]; sum[p * 3 + 1] += toLin[frame[p * 4 + 1].toInt() and 255]; sum[p * 3 + 2] += toLin[frame[p * 4 + 2].toInt() and 255] }
+                    }
+                    tr.advance(Trailer.DT / sub)
+                }
+                if (show) { for (p in rgb.indices) rgb[p] = toByte[sum[p] / open]; o.write(rgb) }
+            }
+        }
+        ff.waitFor()
+        println("%s: %d frames, %.0f ms each".format(s.name, s.frames / every, (System.nanoTime() - t0) / 1e6 / (s.frames / every)))
     }
 }
 

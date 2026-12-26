@@ -144,11 +144,20 @@ vec3 mirrorSky(vec3 r, float soft) {
 
     const val SOLID_VS = HEAD + """
 in vec3 aPos; in vec3 aNormal; in vec2 aUv; in vec4 aColor; in vec4 aSurf;
-uniform mat4 uVP; uniform mat4 uModel;
+uniform mat4 uVP; uniform mat4 uModel; uniform vec4 uMode;   // uMode.y = how far the nose is stove in
 out vec3 vP; out vec3 vN; out vec2 vUv; out vec4 vC; out vec4 vS; out vec3 vL;
 void main() {
-  vec4 w = uModel * vec4(aPos, 1.0);
-  vP = w.xyz; vN = (uModel * vec4(aNormal, 0.0)).xyz; vUv = aUv; vC = aColor; vS = aSurf; vL = aPos;
+  vec3 p = aPos, m = aNormal;
+  if (uMode.y > 0.0) {
+    float k = uMode.y * smoothstep(-0.95, -2.0, p.z);
+    float f = sin(p.x * 5.1 + 0.7) * 0.5 + sin(p.x * 11.0 + p.y * 9.0) * 0.3;
+    p.z += k * (0.42 + 0.16 * f);
+    p.y += k * 0.10 * sin(p.x * 7.0 + p.z * 13.0) + uMode.y * 0.17 * exp(-pow((aPos.z + 1.28) / 0.24, 2.0)) * smoothstep(0.60, 0.74, p.y) * (0.8 + 0.4 * f);
+    p.x *= 1.0 + k * 0.05 * f;
+    m += k * 0.75 * vec3(sin(p.z * 21.0 + p.y * 7.0), 0.6 * sin(p.x * 15.0 + p.z * 11.0), 0.5 * sin(p.x * 19.0));
+  }
+  vec4 w = uModel * vec4(p, 1.0);
+  vP = w.xyz; vN = (uModel * vec4(m, 0.0)).xyz; vUv = aUv; vC = aColor; vS = aSurf; vL = aPos;
   gl_Position = uVP * w;
 }
 """
@@ -654,7 +663,7 @@ void main() {
     vec2 m = vec2(dot(d, rr), dot(d, uu)) / 0.0245;
     float mar = texture(uNoise, m * 0.22 + 0.4).r;
     disc *= 0.55 + 0.45 * smoothstep(0.35, 0.60, mar);
-    c = mix(c, DISC * 3.2, disc);
+    c = mix(c, max(c, DISC * 3.2), disc);                              // never darker than the sky it rises in
   } else c = mix(c, DISC * 7.0, disc * (1.0 - 0.97 * WET));
   if (y > 0.004) {
     // cumulus deck on a flat layer: density, then a second look towards the sun for self-shadowing

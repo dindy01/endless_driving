@@ -23,7 +23,7 @@ class Models {
         def(SUV) { v.suv(false) }; def(SUV_TAIL) { v.suv(true) }
         def(VAN) { v.van(false) }; def(VAN_TAIL) { v.van(true) }
         def(TRUCK, 30f) { v.truck(false) }; def(TRUCK_TAIL) { v.truck(true) }
-        def(WHEEL) { v.wheel() }
+        def(WHEEL) { v.wheel() }; def(CHASSIS) { v.chassis() }
         def(CONE) { cone() }; def(BARRIER) { barrier() }; def(SIGN) { arrowBoard() }
         def(COIN) { coin() }; def(SHIELD) { shieldPickup() }; def(BUBBLE, 60f) { bubble() }
         def(LAMP) { lamp() }; def(RAIL_POST) { railPost() }; def(MARKER) { marker() }
@@ -103,10 +103,10 @@ class Models {
         val y = 0.95f
         mirrored { d ->
             fun ring(z0: Float, r0: Float, z1: Float, r1: Float) = if (d > 0) m.latheZ(0f, y, floatArrayOf(z1, r1, z0, r0), 32) else m.latheZ(0f, y, floatArrayOf(-z0, r0, -z1, r1), 32)
-            m.color(0xffc02e); m.surface(0.9f, 0.55f, 0.60f)
+            m.color(0xffb224); m.surface(0.72f, 0.45f, 0.40f)
             ring(0f, 0.50f, 0.05f, 0.485f); ring(0.05f, 0.485f, 0.052f, 0.41f); ring(0.052f, 0.41f, 0.026f, 0.39f)
-            m.color(0xf0a01c); m.surface(0.85f, 0.45f, 0.58f); ring(0.026f, 0.39f, 0.024f, 0.001f)
-            m.color(0xffdf7a); m.surface(0.9f, 0.5f, 0.64f)
+            m.color(0xe88f14); m.surface(0.62f, 0.35f, 0.40f); ring(0.026f, 0.39f, 0.024f, 0.001f)
+            m.color(0xffd870); m.surface(0.8f, 0.45f, 0.50f)
             for (k in 0 until 10) {
                 val a = k * 0.62831855f + 1.5707964f; val b = a + 0.62831855f
                 val r0 = if (k % 2 == 0) 0.27f else 0.115f; val r1 = if (k % 2 == 0) 0.115f else 0.27f
@@ -409,7 +409,8 @@ class Models {
         const val BOARD_A = 27; const val BOARD_B = 28; const val BOARD_C = 29
         const val HOUSE_A = 30; const val HOUSE_B = 31; const val BARN = 32; const val CHURCH = 33; const val BOATHOUSE = 34
         const val ROCK_A = 35; const val ROCK_B = 36; const val BALE = 37; const val FENCE = 38; const val BOAT = 39
-        const val COUNT = 40
+        const val CHASSIS = 40
+        const val COUNT = 41
 
         /** Wheel positions per vehicle body: axle z front, axle z rear, second rear axle (0 = none), track half width, radius, tyre width scale. */
         fun wheels(body: Int): FloatArray = when (body) {

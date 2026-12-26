@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- a still from the engine (desktop: trailer DIR icon 1), full bleed; launchers show its middle -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_scene" />
+    <foreground android:drawable="@android:color/transparent" />
+</adaptive-icon>

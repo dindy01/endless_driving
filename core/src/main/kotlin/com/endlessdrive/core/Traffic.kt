@@ -18,6 +18,11 @@ class Obstacle {
     var hazard = false
     var color = 0
     var id = 0
+    /** Thrown clear by the shield: height, tumble (nose over tail, spin) and time left; only used by [World.tossed]. */
+    var y = 0f
+    var tumble = 0f
+    var spin = 0f
+    var life = 0f
 }
 
 interface ClusterListener {
@@ -57,6 +62,8 @@ class Traffic(private val capacity: Int = 128) {
     var clustersSpawned = 0
         private set
     var spawningEnabled = true
+    /** How far behind the player vehicles are kept; the trailer's cameras look back further than the game's. */
+    var keepBehind = Cfg.DESPAWN_BEHIND
 
     fun get(i: Int): Obstacle = pool[(head + i) % capacity]
 
@@ -77,7 +84,7 @@ class Traffic(private val capacity: Int = 128) {
         // 1. recycle obstacles that are well behind the player
         while (count > 0) {
             val o = pool[head]
-            if (o.s + o.halfL >= playerS - Cfg.DESPAWN_BEHIND) break
+            if (o.s + o.halfL >= playerS - keepBehind) break
             o.alive = false; o.inQueue = false
             head = (head + 1) % capacity
             count--
@@ -205,7 +212,7 @@ class Traffic(private val capacity: Int = 128) {
         o.desired = desired; o.speed = desired
         o.halfW = Kind.HALF_W[kind]; o.halfL = Kind.HALF_L[kind]
         o.guard = guard
-        o.alive = true; o.inQueue = true; o.passed = false; o.hazard = false
+        o.alive = true; o.inQueue = true; o.passed = false; o.spin = 0f; o.hazard = false
         o.color = rng.nextInt(8)
         o.id = nextId++
         if (lane >= 0) lastInLane[lane] = o

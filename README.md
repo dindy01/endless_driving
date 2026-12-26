@@ -72,6 +72,17 @@ python3 tools/make_textures.py        # regenerate textures (numpy, Pillow, Inte
 python3 tools/make_mountains.py       # regenerate the eroded mountain range (numpy, numba)
 ```
 
+## Trailer
+
+`tools/trailer/make.sh` rebuilds the 30 s landscape and 15 s vertical ad from the game itself: staged runs
+rendered by the real engine at the High preset, the real HUD and game-over screen on top, the game's own
+sounds and a synthesised score underneath. The shots are in `desktop/.../TrailerShots.kt`, the cut in
+`tools/trailer/plan.py`. Finished videos are not kept in the repository.
+
+```bash
+TRAILER_WORK=/some/empty/dir tools/trailer/make.sh preview   # rough; without "preview": 1080p60, hours
+```
+
 ## Install and run
 
 ```bash

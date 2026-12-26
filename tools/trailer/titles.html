@@ -1,0 +1,39 @@
+<style>@font-face{font-family:B;src:url(../../app/src/main/res/font/display_black.otf)}@font-face{font-family:M;src:url(../../app/src/main/res/font/display_semi.otf)}body{margin:0;background:transparent}</style><canvas id=c></canvas>
+<script>
+const O='#ff5a0f',W='#ffffff';let C,g,V;
+const cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),out=k=>1-Math.pow(1-cl(k),4),inn=k=>Math.pow(cl(k),3);
+const back=k=>{k=cl(k)-1;return 1+2.2*k*k*k+1.2*k*k};
+let T,tg;
+// true shutter: n sub-frames averaged, so what stands still stays solid
+function shutter(n,fn){if(n<2){fn(0);return}const main=g,N=V.w*V.h*4,A=new Float32Array(N);for(let q=0;q<n;q++){tg.setTransform(1,0,0,1,0,0);tg.globalAlpha=1;tg.clearRect(0,0,V.w,V.h);g=tg;fn(q/n);const d=tg.getImageData(0,0,V.w,V.h).data;for(let i=3;i<N;i+=4){const a=d[i];if(a){A[i]+=a;A[i-3]+=d[i-3]*a;A[i-2]+=d[i-2]*a;A[i-1]+=d[i-1]*a}}}
+ const o=tg.createImageData(V.w,V.h),e=o.data;for(let i=3;i<N;i+=4){const a=A[i];if(a){e[i]=a/n+.5;e[i-3]=A[i-3]/a+.5;e[i-2]=A[i-2]/a+.5;e[i-1]=A[i-1]/a+.5}}tg.putImageData(o,0,0);g=main;g.shadowColor='transparent';g.globalAlpha=1;g.drawImage(T,0,0)}
+let ICON;async function init(spec){ICON=new Image();ICON.src='../../docs/icon512.png';await ICON.decode();T=new OffscreenCanvas(spec.w,spec.h);tg=T.getContext('2d',{willReadFrequently:true});V=spec;c.width=V.w;c.height=V.h;g=c.getContext('2d');await document.fonts.load('80px B');await document.fonts.load('80px M')}
+function txt(s,x,y,size,font,col,al,blur=.35){g.font=`${size}px ${font}`;g.textAlign=al||'left';g.textBaseline='alphabetic';g.shadowColor=`rgba(6,8,14,${blur})`;g.shadowBlur=size*.22;g.shadowOffsetY=size*.03;g.fillStyle=col;g.fillText(s,x,y);g.shadowColor='transparent'}
+function meas(s,size,font){g.font=`${size}px ${font}`;return g.measureText(s).width}
+// a word driven in from the side with real motion blur, drifting while it stands, whipped away
+function word(t,f){const a=f-t.at,n=t.len;if(a<0||a>=n)return;
+ const size=t.size,al=t.al||'left';
+ shutter(a<8||a>n-7?17:1,q=>{const u=a+q*.7;let dx=-(1-out(u/7))*size*3.2,al2=cl(u/2);dx+=inn((u-(n-6))/6)*size*4.5;al2*=1-cl((u-(n-2.5))/2.5);dx+=(u-7)*size*.0011;
+  g.globalAlpha=al2;let y=t.y;for(const line of t.text.split('\n')){const dot=line.endsWith('.'),s=dot?line.slice(0,-1):line;let x=t.x+dx;
+   const w=meas(s,size,'B'),wd=dot?meas('.',size,'B'):0;if(al=='center')x-=(w+wd)/2;txt(s,x,y,size,'B',W,'left',.38);if(dot)txt('.',x+w,y,size,'B',O,'left',0);y+=size*.92}});g.globalAlpha=1}
+// the game's own near-miss popup, enlarged: score call-out
+function miss(t,f){const a=f-t.at,n=t.len;if(a<0||a>=n)return;const p=back(a/9),o=1-cl((a-(n-8))/8);g.save();g.globalAlpha=cl(a/3)*o;g.translate(t.x,t.y);g.scale(.75+.25*p,.75+.25*p);
+ txt('NEAR MISS',0,0,t.size,'B',W,t.al||'left',.45);const pts=Math.round(100*out((a-6)/16));
+ g.globalAlpha=cl((a-5)/4)*o;txt('+'+pts,t.al=='center'?0:4,t.size*.98,t.size*.86,'B','#ffc83c',t.al||'left',.45);g.restore()}
+function rr(x,y,w,h,r){g.beginPath();g.roundRect(x,y,w,h,r)}
+function tap(t,f){const a=f-t.at;if(a<-14||a>16)return;g.save();g.translate(t.x,t.y);
+ const k=a<0?out((a+14)/12):1,press=a>=-2&&a<=4?.82:1;g.globalAlpha=(a<0?k:1-cl((a-6)/8))*.92;const r=t.r*(1+(1-k)*.8)*press;
+ g.shadowColor='rgba(0,0,0,.45)';g.shadowBlur=24;g.shadowOffsetY=8;g.fillStyle='rgba(255,255,255,.88)';g.beginPath();g.arc(0,0,r,0,7);g.fill();g.shadowColor='transparent';
+ if(a>=0){const q=out(a/16);g.globalAlpha=(1-q)*.9;g.lineWidth=t.r*.22*(1-q)+1;g.strokeStyle='#fff';g.beginPath();g.arc(0,0,t.r*(1+2.6*q),0,7);g.stroke()}g.restore()}
+function card(t,f){const a=f-t.at;if(a<0)return;const s=t.size,x=t.x,ce=t.al=='center';
+ shutter(a<16?17:1,q=>{['ENDLESS','DRIVE'].forEach((w,i)=>{const u=a-i*4+q*.7;if(u<0)return;const k=out(u/11);g.globalAlpha=cl(u/2.5);txt(w,x-(1-k)*s*4*(i?-1:1),t.y+i*s*.90,s,'B',W,ce?'center':'left',.35)})});
+ g.globalAlpha=1;
+ {const u=a-2;if(u>0){const [ix,iy,z]=t.icon,k=.5+.5*back(u/12);g.save();g.globalAlpha=cl(u/4);g.translate(ix+z/2,iy+z/2);g.scale(k,k);g.shadowColor='rgba(6,8,14,.5)';g.shadowBlur=34;g.shadowOffsetY=10;g.fillStyle='#000';rr(-z/2,-z/2,z,z,z*.225);g.fill();g.shadowColor='transparent';rr(-z/2,-z/2,z,z,z*.225);g.clip();g.drawImage(ICON,-z/2,-z/2,z,z);g.restore()}}
+ const b=a-14;if(b>0){g.globalAlpha=cl(b/8);txt('How far will you get?',x+(ce?0:4),t.y+s*.90+s*.50+(1-out(b/12))*24,s*.33,'M',W,ce?'center':'left',.5)}
+ const d=a-24;if(d>0){const [bx,by,bw,bh]=t.btn;const beat=a%48,pul=d>12?.035*Math.exp(-beat/8):0,z=(.6+.4*back(d/12))*(1+pul);g.save();g.globalAlpha=cl(d/5);g.translate(bx+bw/2,by+bh/2);g.scale(z,z);
+  g.shadowColor='rgba(6,8,14,.5)';g.shadowBlur=36;g.shadowOffsetY=12;g.fillStyle=W;rr(-bw/2,-bh/2,bw,bh,bh*.26);g.fill();g.shadowColor='transparent';
+  g.textBaseline='middle';g.font=`${bh*.54}px B`;g.textAlign='center';g.fillStyle='#e64a00';g.fillText('Play now',0,bh*.04);g.restore()}
+ const e=a-48;if(e>0){g.globalAlpha=cl(e/12);V.note.forEach((l,i)=>txt(l,ce?V.w/2:x+4,V.noteY+i*V.noteS*1.35,V.noteS,'M',W,ce?'center':'left',.8))}g.globalAlpha=1}
+function draw(f){g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,V.w,V.h);for(const t of V.items){({word,miss,tap,card})[t.kind](t,f)}}
+async function shot(f){draw(f);const b=await new Promise(r=>c.toBlob(r,'image/png'));const u=new Uint8Array(await b.arrayBuffer());let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)}
+</script>

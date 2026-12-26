@@ -16,6 +16,10 @@
     </style>
 
     <style name="Title">
+        <!-- the slanted last letter leans out of its box; TextView widens its clip only for a shadow, so give it an invisible one -->
+        <item name="android:paddingEnd">6dp</item>
+        <item name="android:shadowColor">#01000000</item>
+        <item name="android:shadowRadius">14</item>
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:textColor">@color/text</item>

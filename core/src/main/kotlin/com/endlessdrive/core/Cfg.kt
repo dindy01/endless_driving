@@ -66,6 +66,7 @@ object Cfg {
     // --- pickups / shield ---
     const val SHIELD_DURATION = 5f
     const val INVULN_AFTER_SHIELD = 1.0f
+    const val TOSS_TIME = 1.7f            // how long a vehicle knocked away by the shield is shown
     const val INVULN_AFTER_REVIVE = 2.5f
 
     // --- crash ---

@@ -121,12 +121,13 @@ confirms the validator does reject walls and too-tight alternations.
   and nitro cannot be triggered. **Guard rail** at 5.8 m from the centre: crash. **Obstacles
   beyond the road**: broken-down cars parked on the shoulder (hazard lights), which you only hit
   if you leave the road.
-* **Crash**: 1.4 s at quarter speed with camera shake, a flash, sparks and debris, then game over.
+* **Crash**: 1.4 s at quarter speed with camera shake, a flash, sparks, debris and steam; the nose crumples and
+  the tail kicks up, then game over.
 * **Near miss**: passing a moving or stopped vehicle with less than 0.9 m lateral clearance while
   at least 8 m/s faster. 100 points x combo; consecutive near misses within 3.5 s raise the combo
   (max x8).
 * **Score** = metres driven + 50 per coin + near-miss bonuses.
-* **Shield**: lasts 5 s, absorbs one hit (destroys that obstacle or bounces off the rail), then
+* **Shield**: lasts 5 s, absorbs one hit (throws that vehicle into the air or bounces off the rail), then
   1 s of invulnerability. One appears every 24-38 s in the free lane.
 * **Coins** appear in the free lane next to clusters, which also teaches the correct line.
 * **Environment**: clear, dusk, night, light rain, 75 s each with 8 s cross-fades. Night has
@@ -154,6 +155,15 @@ Direction: stylised realism, a Nordic lakeside highway in long summer light.
   density and render height. About 0.25 / 0.8 / 1.0 million triangles and 210 / 440 / 450 draw calls.
   Default is Medium. A **governor** lowers the render resolution (down to 55 %) when frames run long, and
   if that is not enough drops reflections and shortens shadow and tree detail.
+
+## 6c. Trailer
+
+* Everything on screen comes from the game: engine at the High preset, real HUD, real game-over screen
+  (in the vertical cut its parts are stacked to fit). Traffic is staged and some cameras are not
+  playable, and the end card says so. No store badge and no "free" claim, since the game is not on a store.
+* Each shot is a deterministic script replayed three times: for picture, HUD and sound, so they cannot drift.
+* 150 BPM, 24 frames per beat; the cuts and hits sit on the beat.
+* The launcher icon is a still from the engine (shot `icon`).
 
 ## 7. Ads
 
@@ -213,7 +223,7 @@ Tests that were relaxed on purpose while tuning: "doing nothing survives" at the
 
 Known limitations:
 
-* Traffic cars are simpler than the player's car, and it shows when one fills the edge of the screen.
+* Traffic cars are simpler than the player's car, though they now have proper fronts, lamps and undersides.
 * Traffic never changes lanes, and it queues before static hazards (section 5).
 * Remaining lint warnings: mostly `UseKtx` suggestions, `ClickableViewAccessibility` on the HUD (a game
   control surface) and the intentionally non-resizable activity.

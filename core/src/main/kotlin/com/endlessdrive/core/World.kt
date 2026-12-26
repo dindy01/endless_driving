@@ -28,6 +28,13 @@ class World : ClusterListener {
     val particles = ParticleSystem(256)
     val env = EnvCycle()
     val combo = Combo()
+    /** The vehicle the shield last knocked out of the way: scenery only, it collides with nothing. */
+    /** What the last crash hit, if it was a vehicle or an object, and how fast the car was going. */
+    private var struck: Obstacle? = null
+    var crashSpeed = 0f
+        private set
+    val tossed = Obstacle()
+    private var tossVs = 0f; private var tossVx = 0f; private var tossVy = 0f
     private val rng = Rng(7)
     private val fxRng = Rng(99)
 
@@ -119,6 +126,7 @@ class World : ClusterListener {
         road.reset(seed)
         for (p in pickups) p.active = false
         particles.clear()
+        tossed.life = 0f
         combo.reset()
         time = 0f
         s = Cfg.START_S
@@ -235,6 +243,7 @@ class World : ClusterListener {
         road.ensure(s + 700.0)
 
         combo.update(dt)
+        flyTossed(dt)
         if (shieldTime > 0f) { shieldTime -= dt; if (shieldTime < 0f) shieldTime = 0f }
         if (invuln > 0f) { invuln -= dt; if (invuln < 0f) invuln = 0f }
         shieldCountdown -= dt
@@ -269,10 +278,12 @@ class World : ClusterListener {
                 if (invuln > 0f) continue
                 if (shieldTime > 0f) {
                     o.alive = false
+                    toss(o)
                     burst(o.s, o.x, 14, 1f, 0.75f, 0.3f)
                     breakShield()
                     continue
                 }
+                struck = o
                 crash()
                 return
             }
@@ -344,12 +355,15 @@ class World : ClusterListener {
         val dt = dtReal * Cfg.CRASH_TIME_SCALE
         speed *= exp(-dt * 6f)
         s += speed * dt
-        spin += dt * 9f * exp(-crashTimer * 1.2f)
+        spin += dt * 13f * exp(-crashTimer * 1.2f)
+        struck?.let { if (it.alive) it.spin += dt * 0.55f * exp(-crashTimer * 3f) * (if (it.x - x > 0f) 1f else -1f) }
+        if (fxRng.range(0f, 1f) < dtReal * 34f) puff(1.75, 0.8f)      // the engine steams
         road.ensure(s + 700.0)
         traffic.spawningEnabled = false
         traffic.update(dt, s, time)
         traffic.spawningEnabled = true
         shunt()
+        flyTossed(dt)
         particles.update(dt)
         if (crashTimer >= Cfg.CRASH_DURATION) {
             state = OVER
@@ -371,13 +385,25 @@ class World : ClusterListener {
         }
     }
 
+    /** A cloud of steam and dust from the bonnet, [ahead] of the car's middle. */
+    private fun puff(ahead: Double, vigour: Float) {
+        val g = fxRng.range(0.55f, 0.85f)
+        particles.emit(
+            s + ahead, x + fxRng.range(-0.7f, 0.7f), fxRng.range(0.4f, 0.9f),
+            speed * fxRng.range(0.1f, 0.5f), fxRng.range(-2.5f, 2.5f) * vigour, fxRng.range(1.2f, 4f) * vigour,
+            fxRng.range(0.7f, 1.3f), fxRng.range(0.5f, 0.95f), g, g, g, -0.6f, false,
+        )
+    }
+
     private fun crash() {
         state = CRASHING
         crashTimer = 0f
         boostTime = 0f
         combo.breakCombo()
         events = events or Ev.CRASH
-        burst(s + 1.5, x, 46, 1f, 0.6f, 0.15f)
+        crashSpeed = speed
+        burst(s + 1.9, x, 80, 1f, 0.62f, 0.18f)
+        for (k in 0 until 14) puff(1.6 + fxRng.range(0f, 0.8f), 1.2f)
         for (k in 0 until 18) { // dark debris
             particles.emit(
                 s + 1.0, x + fxRng.range(-0.8f, 0.8f), 0.6f,
@@ -385,6 +411,26 @@ class World : ClusterListener {
                 fxRng.range(1.2f, 2.5f), fxRng.range(0.12f, 0.3f), 0.15f, 0.15f, 0.17f, 12f, false,
             )
         }
+    }
+
+    /** Throws what the shield hit up and over the nearer rail. */
+    private fun toss(o: Obstacle) {
+        val t = tossed
+        t.kind = o.kind; t.lane = o.lane; t.s = o.s; t.x = o.x; t.halfW = o.halfW; t.halfL = o.halfL; t.id = o.id; t.color = o.color; t.speed = 0f
+        t.y = 0f; t.tumble = 0f; t.spin = 0f; t.life = Cfg.TOSS_TIME
+        val heavy = if (o.kind == Kind.TRUCK) 0.62f else 1f
+        tossVs = speed * 1.15f + 4f; tossVy = 10.5f * heavy
+        tossVx = (if (o.x >= 0f) 1f else -1f) * 7.5f * heavy
+    }
+
+    private fun flyTossed(dt: Float) {
+        val t = tossed
+        if (t.life <= 0f) return
+        t.life -= dt
+        tossVy -= 14f * dt
+        t.s += tossVs * dt; t.x += tossVx * dt; t.y += tossVy * dt
+        t.tumble += 5.2f * dt; t.spin += (if (tossVx > 0f) 3f else -3f) * dt
+        if (t.y < -6f) t.life = 0f
     }
 
     private fun breakShield() {

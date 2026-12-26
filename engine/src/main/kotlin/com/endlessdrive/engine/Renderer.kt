@@ -38,6 +38,16 @@ class Renderer(quality: Quality) {
     var adaptive = true
     /** Inspection and trailer camera: back, lateral, up, then look-at ahead, lateral, up (road space, relative to the player), field of view. */
     var freeCamera: FloatArray? = null
+    /** Trailer camera extras: roll (radians), and how far behind the car detailed scenery is kept (for looking back). */
+    var freeRoll = 0f
+    var keepBehind = 40f
+    /** Scales the radial speed blur; 0 when the film's own motion blur replaces it. */
+    var speedBlur = 1f
+    /** The see-through flicker of an invulnerable car; off in the trailer. */
+    var ghosting = true
+    /** Shifts the picture by a fraction of a pixel, for offline supersampling. */
+    var jitterX = 0f
+    var jitterY = 0f
     /** Statistics of the last frame. */
     var drawCalls = 0; private set
     var triangles = 0; private set
@@ -419,7 +429,7 @@ class Renderer(quality: Quality) {
         gl.uniformMatrix4(cur.u[U_VP], 1, vp); u4(U_MODE, 1f, 0f, 0f, 0f)
         contactShadows(world); batch.flush()
         spray(world); particles(world); glows(world); batch.flush()
-        if (world.shieldTime > 0f) bubble(world)
+        if (world.shieldTime > 0f || world.tossed.life > Cfg.TOSS_TIME - 0.4f) bubble(world)
         if (env.rain > 0.02f) {
             use(pSprite); gl.disable(Gl.DEPTH_TEST)
             gl.uniformMatrix4(cur.u[U_VP], 1, proj); u4(U_MODE, 0f, 0f, 0f, 0f)
@@ -463,7 +473,7 @@ class Renderer(quality: Quality) {
             camX = f.x + cos(f.heading) * free[1]; camZ = f.z + sin(f.heading) * free[1]; camY = f.y + free[2].toDouble()
             road.frame(maxOf(1.0, world.s + free[3]), f)
             lx = f.x + cos(f.heading) * free[4]; lz = f.z + sin(f.heading) * free[4]; ly = f.y + free[5].toDouble()
-            fov = free[6]
+            fov = free[6]; roll = freeRoll
         } else if (world.state == World.ATTRACT) {
             // slow orbit around the car, close and low
             val orbit = -0.42f + 0.80f * sin(clock * 0.11f)
@@ -502,6 +512,7 @@ class Renderer(quality: Quality) {
         val fy = if (aspect > 2.0f) fov * (1f - 0.10f * minOf(1f, (aspect - 2f) / 0.4f)) else fov
         tanY = tan(fy * 0.008726646f); tanX = tanY * aspect
         Mat4.perspective(proj, fy, aspect, 0.35f, 7000f)
+        proj[8] += jitterX * 2f / outW; proj[9] += jitterY * 2f / outH
         Mat4.viewRotation(view, (lx - camX).toFloat(), (ly - camY).toFloat(), (lz - camZ).toFloat(), sin(roll), cos(roll), basis)
         Mat4.mul(vp, proj, view)
     }
@@ -514,7 +525,7 @@ class Renderer(quality: Quality) {
     private fun streamChunks(world: World) {
         val t0 = System.nanoTime()
         val gen = world.road.generation
-        val first = floor((world.s - 40.0) / ChunkMesher.LENGTH).toInt()
+        val first = floor((world.s - keepBehind) / ChunkMesher.LENGTH).toInt()
         val count = minOf(MAX_CHUNKS, ((quality.drawDistance + 40f) / ChunkMesher.LENGTH).toInt() + 1)
         world.road.ensure(world.s + 3700.0)
         var budget = 1
@@ -523,7 +534,7 @@ class Renderer(quality: Quality) {
             val c = chunks[Math.floorMod(k, MAX_CHUNKS)]
             if (c.index == k && c.generation == gen) continue
             // everything close is built at once (new run); while driving, one distant chunk per frame
-            val urgent = (k - first) * ChunkMesher.LENGTH < quality.drawDistance * 0.8f
+            val urgent = (k - first) * ChunkMesher.LENGTH < quality.drawDistance * 0.8f || keepBehind > 40f
             if (!urgent && budget-- <= 0) continue
             mesher.build(world.road, c, k, quality)
             c.generation = gen
@@ -839,6 +850,16 @@ class Renderer(quality: Quality) {
         Mat4.roadObject(model, ox, oy, oz, sh, ch, slope + extraPitch, roll, sx, sy, sz)
     }
 
+    /** Turns the placed model about its middle: [yaw], then a barrel roll. */
+    private fun tumble(yaw: Float, roll: Float, up: Float) {
+        val c = cos(yaw); val s = sin(yaw); val cr = cos(roll); val sr = sin(roll); val m = tmpM
+        m[0] = c * cr; m[1] = sr; m[2] = -s * cr; m[3] = 0f
+        m[4] = -c * sr; m[5] = cr; m[6] = s * sr; m[7] = 0f
+        m[8] = s; m[9] = 0f; m[10] = c; m[11] = 0f
+        m[12] = -m[4] * up; m[13] = up - m[5] * up; m[14] = -m[6] * up; m[15] = 1f
+        Mat4.mul(wheelM, model, m); System.arraycopy(wheelM, 0, model, 0, 16)
+    }
+
     private fun part(id: Int, m: FloatArray) { gl.uniformMatrix4(cur.u[U_MODEL], 1, m); elements(models.first[id], models.count[id]) }
 
     private fun wheels(body: Int, spin: Float, steer: Float) {
@@ -880,7 +901,7 @@ class Renderer(quality: Quality) {
             val o = t.get(i)
             if (!o.alive) continue
             val ds = (o.s - world.s).toFloat()
-            if (ds > dd || ds < -30f) continue
+            if (ds > dd || ds < -keepBehind) continue
             locate(world, o.s, o.x, 0f)
             if (shade && !visible(ox, oz, 5f)) continue
             val fade = if (mode == NONE) ss(quality.drawDistance, quality.drawDistance * 0.9f, ds) else 1f
@@ -889,7 +910,7 @@ class Renderer(quality: Quality) {
                 val body = bodyOf(o); val c = o.color * 3
                 if (shade) u4(U_TINT, Models.PAINT[c], Models.PAINT[c + 1], Models.PAINT[c + 2], EMIT)
                 val bob = 0.004f * sin(clock * 9f + o.id * 1.7f) * minOf(1f, o.speed / 15f)
-                place(0f, bob, 0f, 1f, 1f, 1f)
+                place(o.spin, bob, 0f, 1f, 1f, 1f)
                 part(body, model)
                 if (shade) { u4(U_TINT, 1f, 1f, 1f, if (o.hazard) 0.5f else if (o.speed < o.desired - 0.6f) 6f else tail); part(body + 1, model); u4(U_TINT, 1f, 1f, 1f, EMIT) }
                 if (ds < 160f) wheels(body, -((clock * o.speed / Models.wheels(body)[4]) % 6.2831855f), 0f)
@@ -910,19 +931,36 @@ class Renderer(quality: Quality) {
             place(if (coin) clock * 2.7f + (p.s * 0.12).toFloat() else 0.5f * sin(clock * 1.5f), 0f, 0f, grow, grow, grow)
             part(if (coin) Models.COIN else Models.SHIELD, model)
         }
+        // the vehicle the shield threw aside
+        val o = world.tossed
+        if (o.life > 0f) {
+            locate(world, o.s, o.x, o.y)
+            if (shade) u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, (Math.floorMod(o.id, 5)).toFloat())
+            val c = o.color * 3; val body = when (o.kind) { Kind.CONE -> Models.CONE; Kind.BARRIER -> Models.BARRIER; Kind.SIGN -> Models.SIGN; else -> bodyOf(o) }
+            if (shade && Kind.isVehicle(o.kind)) u4(U_TINT, Models.PAINT[c], Models.PAINT[c + 1], Models.PAINT[c + 2], EMIT)
+            place(0f, 0f, 0f, 1f, 1f, 1f); tumble(o.spin, o.tumble, o.halfW)
+            part(body, model)
+            if (o.kind == Kind.CAR) { if (shade) u4(U_TINT, 1f, 1f, 1f, EMIT); part(Models.CHASSIS, model) }
+            if (Kind.isVehicle(o.kind)) { if (shade) u4(U_TINT, 1f, 1f, 1f, tail); part(body + 1, model); if (shade) u4(U_TINT, 1f, 1f, 1f, EMIT); wheels(body, clock * 30f, 0f) }
+        }
         // player
-        locate(world, world.s, world.x, 0f)
         val crashed = world.state == World.CRASHING || world.state == World.OVER
+        // a hard hit throws the tail up and the car drops back on its wheels
+        val hard = if (crashed) (world.crashSpeed / 45f).coerceIn(0f, 1f) else 0f
+        val hopT = (world.crashTimer / 0.95f).coerceIn(0f, 1f); val hop = if (crashed) hard * sin(3.1416f * sqrt(hopT)) else 0f
+        locate(world, world.s, world.x, 0.40f * hop)
+        val dive = -0.21f * hop; val lean = 0.10f * hop
         if (shade) {
-            val ghost = world.invuln > 0f && world.state == World.RUNNING
-            u4(U_MODE, if (ghost) 0.62f + 0.34f * sin(clock * 16f) else 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f)
+            val ghost = ghosting && world.invuln > 0f && world.state == World.RUNNING
+            u4(U_MODE, if (ghost) 0.62f + 0.34f * sin(clock * 16f) else 1f, hard * ss(0f, 0.09f, world.crashTimer), if (mode == MIRROR) 1f else 0f, 0f)
             u4(U_TINT, 0.93f, 0.36f, 0.07f, EMIT)
         }
-        place(carYaw(world) + (if (crashed) world.spin else 0f), -world.steer * 0.038f + 0.002f * sin(clock * 31f) * world.speedNorm(), pitch, 1f, 1f, 1f)
+        place(carYaw(world) + (if (crashed) world.spin else 0f), -world.steer * 0.038f + 0.002f * sin(clock * 31f) * world.speedNorm() + lean, pitch + dive, 1f, 1f, 1f)
         part(Models.PLAYER, model)
         if (shade) { u4(U_TINT, 1f, 1f, 1f, 1.3f + 1.7f * env.lights + 5.5f * brakeGlow); part(Models.PLAYER_TAIL, model); u4(U_TINT, 1f, 1f, 1f, EMIT) }
         // wheels stay on the road while the body rolls and pitches
-        place(carYaw(world) + (if (crashed) world.spin else 0f), 0f, 0f, 1f, 1f, 1f)
+        if (shade) u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f)
+        place(carYaw(world) + (if (crashed) world.spin else 0f), lean, dive, 1f, 1f, 1f)
         wheels(Models.PLAYER, -wheelSpin, world.steer * 0.26f)
     }
 
@@ -936,10 +974,12 @@ class Renderer(quality: Quality) {
         gl.bindVertexArray(modelGpu.vao)
         gl.uniformMatrix4(cur.u[U_VP], 1, vp)
         val left = world.shieldTime
-        val a = ss(0f, 0.25f, left) * ss(0f, 0.3f, Cfg.SHIELD_DURATION - left) * (if (left < 1.3f) 0.65f + 0.35f * sin(clock * 20f) else 1f)
+        val pop = if (left > 0f) 0f else (Cfg.TOSS_TIME - world.tossed.life) / 0.4f          // spent: it bursts outwards
+        val a = if (left <= 0f) 2.2f * (1f - pop) * (1f - pop) else ss(0f, 0.25f, left) * ss(0f, 0.3f, Cfg.SHIELD_DURATION - left) * (if (left < 1.3f) 0.65f + 0.35f * sin(clock * 20f) else 1f)
         u4(U_TINT, 1f, 1f, 1f, a); u4(U_MODE, 1f, 0f, 0f, 0f)
         locate(world, world.s, world.x, 0.55f)
-        place(world.yaw, 0f, 0f, 1.45f, 1.18f, 2.65f)
+        val w = 1f + 1.5f * pop
+        place(world.yaw, 0f, 0f, 1.45f * w, 1.18f * w, 2.65f * w)
         part(Models.BUBBLE, model)
     }
 
@@ -952,7 +992,7 @@ class Renderer(quality: Quality) {
             val o = t.get(i)
             if (!o.alive || o.kind == Kind.CONE) continue
             val ds = (o.s - world.s).toFloat()
-            if (ds > 220f || ds < -12f) continue
+            if (ds > 220f || ds < -keepBehind) continue
             locate(world, o.s, o.x, 0.018f)
             contact(o.halfW * 1.06f, o.halfL * 1.03f, if (Kind.isVehicle(o.kind)) 0.80f else 0.45f)
         }
@@ -979,6 +1019,14 @@ class Renderer(quality: Quality) {
         billboard(x * k, y * k, z * k, rad)
     }
 
+    /** Headlamp flares of the last located vehicle, seen only from in front of it. */
+    private fun headlamps(lat: Float, up: Float, fwd: Float, on: Float) {
+        val ahead = -(ox * sinH - oz * cosH) - fwd; val side = -(ox * cosH + oz * sinH)
+        if (ahead < 0.5f || on < 0.02f) return
+        val face = ahead / sqrt(ahead * ahead + side * side + 0.1f); val a = on * face * face * 0.62f
+        for (e in -1..1 step 2) { glow(e * lat, up, fwd, 0.30f + 0.012f * ahead, 0.92f, 0.96f, 1f, a); glow(e * lat, up, fwd, 1.1f + 0.02f * ahead, 0.55f, 0.72f, 1f, a * 0.22f) }
+    }
+
     private fun glows(world: World) {
         batch.sprite(Batch.GLOW)
         val g = env.lights
@@ -988,8 +1036,10 @@ class Renderer(quality: Quality) {
             val o = t.get(i)
             if (!o.alive) continue
             val ds = (o.s - world.s).toFloat()
-            if (ds > 420f || ds < -8f) continue
+            if (ds > 420f || ds < -keepBehind) continue
             locate(world, o.s, o.x, 0f)
+            if (Kind.isVehicle(o.kind)) headlamps(if (o.kind == Kind.CAR) 0.62f else 0.85f, if (o.kind == Kind.CAR) 0.66f else 0.80f, o.halfL, g)
+            if (ds < -8f) continue
             val fade = ss(420f, 340f, ds)
             if (Kind.isVehicle(o.kind)) {
                 val body = bodyOf(o)
@@ -1033,6 +1083,7 @@ class Renderer(quality: Quality) {
         val s = sin(yaw); val c = cos(yaw); val sh = sinH * c + cosH * s; cosH = cosH * c - sinH * s; sinH = sh
         val tl = 0.14f * g + 0.62f * brakeGlow
         glow(-0.62f, 0.73f, -2.02f, 0.62f, 1f, 0.09f, 0.05f, tl); glow(0.62f, 0.73f, -2.02f, 0.62f, 1f, 0.09f, 0.05f, tl)
+        headlamps(0.60f, 0.545f, 1.96f, maxOf(g, 0.30f))
         if (boost > 0.03f && world.state == World.RUNNING) {
             for (e in -1..1 step 2) {
                 val fl = 0.86f + 0.09f * sin(clock * 61f + e) + 0.05f * sin(clock * 97f)
@@ -1163,7 +1214,7 @@ class Renderer(quality: Quality) {
         gl.bindFramebuffer(Gl.FRAMEBUFFER, 0); gl.viewport(0, 0, outW, outH)
         use(pFinal); full(sceneTex); full(bloomTex[0], 8)
         val run = world.state == World.RUNNING
-        val blur = if (run) 0.028f * ss(0.25f, 1f, world.speedNorm()) + 0.050f * boost else 0f
+        val blur = if (run) speedBlur * (0.028f * ss(0.25f, 1f, world.speedNorm()) + 0.050f * boost) else 0f
         u4(U_A, sx, sy, blur, outW.toFloat() / outH)
         u4(U_B, env.lift[0], env.lift[1], env.lift[2], env.sat); u4(U_C, env.gain[0], env.gain[1], env.gain[2], env.contrast)
         // sun on screen for the shafts
@@ -1175,7 +1226,7 @@ class Renderer(quality: Quality) {
             sh = env.shafts * ss(1.7f, 0.9f, maxOf(abs(px), abs(py))); px = px * 0.5f + 0.5f; py = py * 0.5f + 0.5f
         }
         val crash = world.state == World.CRASHING || world.state == World.OVER
-        u4(U_D, px, py, sh, if (world.state == World.CRASHING) 0.75f * ss(0.14f, 0f, world.crashTimer) else 0f)
+        u4(U_D, px, py, sh, if (world.state == World.CRASHING) 0.60f * ss(0.07f, 0f, world.crashTimer) else 0f)
         u4(U_E, 1f, if (crash) 0.45f * ss(0.1f, 0.9f, world.crashTimer) else 0f, (frame % 64).toFloat() * 5.588f, env.bloom)
         tri()
     }

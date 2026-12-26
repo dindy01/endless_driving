@@ -1,0 +1,4 @@
+// node titles.js spec.json outdir [step]   -> f0000.png for every frame that carries text
+const {chromium}=require('playwright'),fs=require('fs');(async()=>{const V=JSON.parse(fs.readFileSync(process.argv[2])),o=process.argv[3],st=+(process.argv[4]||1);fs.mkdirSync(o,{recursive:true});
+const need=[];for(let f=0;f<V.frames;f+=st){if(V.items.some(t=>t.kind=='card'?f>=t.at:t.kind=='tap'?f>=t.at-14&&f<=t.at+16:f>=t.at&&f<t.at+t.len))need.push(f)}
+const b=await chromium.launch({args:['--allow-file-access-from-files']});await Promise.all([0,1,2,3].map(async w=>{const p=await b.newPage();await p.goto('file://'+__dirname+'/titles.html');await p.evaluate(s=>init(s),V);for(let i=w;i<need.length;i+=4)fs.writeFileSync(`${o}/f${String(need[i]).padStart(4,'0')}.png`,Buffer.from(await p.evaluate(f=>shot(f),need[i]),'base64'))}));await b.close();console.log(need.length+' title frames')})()

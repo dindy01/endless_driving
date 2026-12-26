@@ -222,7 +222,7 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
         findViewById<View>(R.id.txtNewBest).visibility = vis(newBest)
         findViewById<View>(R.id.txtBest).visibility = vis(!newBest)
         findViewById<TextView>(R.id.txtStats).text = "%.1f".format(w.distance / 1000f).let { km ->
-            if (w.nearMisses > 0) getString(R.string.stats_fmt, km, w.coins, w.nearMisses, w.combo.best) else getString(R.string.stats_calm_fmt, km, w.coins)
+            if (w.nearMisses > 0) resources.getQuantityString(R.plurals.stats_fmt, w.nearMisses, km, w.coins, w.nearMisses, w.combo.best) else getString(R.string.stats_calm_fmt, km, w.coins)
         }
         btnContinue.visibility = vis(gate.continueAvailable() && ads.rewardedReady)
         controller.paused = false
