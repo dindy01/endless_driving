@@ -18,7 +18,7 @@ import java.io.File
 
 /**
  * Renders the Android UI layer (HUD, controls, menus) with Robolectric's native graphics.
- * There is no GPU here, so the 3D scene behind it is absent (transparent background -> grey);
+ * There is no GPU here, so the 3D scene behind it is absent;
  * the 3D frames come from the desktop harness (:desktop:shots).
  */
 @RunWith(RobolectricTestRunner::class)
@@ -30,7 +30,7 @@ class ScreenshotTest {
     private fun snap(root: View, name: String): Int {
         val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
-        c.drawColor(0xFF5A6470.toInt())
+        c.drawColor(0)   // transparent, so the image can be laid over a rendered frame
         root.draw(c)
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         val colors = HashSet<Int>()

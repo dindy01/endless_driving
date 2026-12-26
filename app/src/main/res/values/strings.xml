@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Endless Drive</string>
-    <string name="title">ENDLESS DRIVE</string>
-    <string name="tagline">Weave through traffic. Don\'t crash.</string>
+    <string name="title">ENDLESS\nDRIVE</string>
     <string name="play">Play</string>
     <string name="settings">Settings</string>
     <string name="best_fmt">Best  %1$s</string>
@@ -21,12 +20,11 @@
     <string name="paused">Paused</string>
     <string name="resume">Resume</string>
     <string name="menu">Menu</string>
-    <string name="crashed">Crashed!</string>
-    <string name="score">Score</string>
-    <string name="new_best">New best!</string>
+    <string name="crashed">Crashed</string>
+    <string name="new_best">New best</string>
     <string name="retry">Retry</string>
-    <string name="continue_ad">Continue  ·  watch ad</string>
-    <string name="stats_fmt">%1$d m  ·  %2$d coins  ·  %3$d near misses  ·  best combo x%4$d</string>
+    <string name="continue_ad">Watch ad to continue</string>
+    <string name="stats_fmt">%1$s km driven, %2$d coins\n%3$d near misses, best combo ×%4$d</string>
     <string name="no_browser">No browser available</string>
     <string name="no_tilt">No accelerometer on this device</string>
 </resources>

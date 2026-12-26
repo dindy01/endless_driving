@@ -26,10 +26,13 @@ import kotlin.math.tan
  */
 class Renderer(quality: Quality) {
     var quality: Quality = quality
-        set(q) { if (field !== q) { field = q; dirty = true; boundGen = -1 } }
+        set(q) { if (field !== q) { field = q; dirty = true; boundGen = -1; lite = false; scale = 1f } }
 
     /** Render scale chosen by the adaptive governor (see [governor]); 1 = the preset's full resolution. */
     var scale = 1f
+        private set
+    /** Set when resolution alone cannot save the frame rate: no planar reflection, shorter tree and shadow reach. */
+    var lite = false
         private set
     /** Turn off for offline rendering. */
     var adaptive = true
@@ -38,6 +41,10 @@ class Renderer(quality: Quality) {
     /** Statistics of the last frame. */
     var drawCalls = 0; private set
     var triangles = 0; private set
+    /** Triangles per pass: shadows, reflection, objects+road, solids, plants, land. */
+    val passTriangles = IntArray(6)
+    private var mark = 0
+    private fun pass(k: Int) { passTriangles[k] = triangles - mark; mark = triangles }
 
     private lateinit var gl: Gl
     private var dirty = true
@@ -88,8 +95,9 @@ class Renderer(quality: Quality) {
     private val near = Array(Flora.TREES * 2) { Instances(256) }
     private val card = Array(Flora.TREES) { Instances(1200) }
     private val cast = Array(Flora.TREES) { Instances(256) }
+    private val castNear = Array(Flora.TREES) { Instances(128) }
     private val bushes = Instances(256)
-    private val treeAt = IntArray(Flora.TREES * 4 + 1)
+    private val treeAt = IntArray(Flora.TREES * 5 + 1)
 
     // camera (world space, doubles) and scratch outputs of locate()
     private var camX = 0.0; private var camY = 0.0; private var camZ = 0.0
@@ -354,6 +362,7 @@ class Renderer(quality: Quality) {
         if (!adaptive || dt <= 0f || dt > 0.09f) return
         avg += (dt - avg) * 0.05f
         if (avg > 1f / 52f) { slowT += dt; fastT = 0f } else if (avg < 1f / 58f) { fastT += dt; slowT = 0f } else { slowT *= 0.98f; fastT *= 0.98f }
+        if (slowT > 2.5f && scale <= 0.56f && !lite) { lite = true; slowT = 0f }   // vertex-bound: shed passes and detail
         if (slowT > 0.7f && scale > 0.56f) { scale = maxOf(0.55f, scale - 0.09f); slowT = 0f; raiseAfter = minOf(60f, raiseAfter * 1.7f) }
         if (fastT > raiseAfter && scale < 1f) { scale = minOf(1f, scale + 0.05f); fastT = 0f }
     }
@@ -363,7 +372,7 @@ class Renderer(quality: Quality) {
         governor(dt)
         w = maxOf(16, (fullW * scale).toInt()); h = maxOf(16, (fullH * scale).toInt())
         clock += dt; frame++; stamp++
-        drawCalls = 0; triangles = 0
+        drawCalls = 0; triangles = 0; mark = 0
         val gen = world.road.generation
         if (gen != boundGen || world.seed != boundSeed) {
             for (c in chunks) c.generation = -1
@@ -386,8 +395,10 @@ class Renderer(quality: Quality) {
 
         gl.enable(Gl.DEPTH_TEST); gl.depthMask(true); gl.disable(Gl.BLEND); gl.disable(Gl.CULL_FACE); gl.colorMask(true, true)
         if (quality.shadowRes > 0) shadowPass(world)
+        pass(0)
         val wetR = ss(0.25f, 0.55f, env.rain); val lakeR = if (lakeNear) 1f - ss(0f, 0.25f, env.rain) else 0f
-        if (quality.reflectionRes > 0 && (wetR > 0f || lakeR > 0f)) reflectionPass(world, wetR > 0f)
+        if (quality.reflectionRes > 0 && !lite && (wetR > 0f || lakeR > 0f)) reflectionPass(world, wetR > 0f)
+        pass(1)
 
         // ---- main pass
         gl.bindFramebuffer(Gl.FRAMEBUFFER, if (samples >= 2) msFbo else sceneFbo)
@@ -395,10 +406,10 @@ class Renderer(quality: Quality) {
         gl.clearColor(0f, 0f, 0f, 0f)
         gl.clear(Gl.COLOR_BUFFER_BIT or Gl.DEPTH_BUFFER_BIT)
         drawObjects(world, vp, NONE)
-        drawRoad(wetR)
-        drawSolids(vp, NONE)
-        drawPlantLayer(world, vp, false)
-        drawLand(vp, NONE, true, false)
+        drawRoad(wetR); pass(2)
+        drawSolids(vp, NONE); pass(3)
+        drawPlantLayer(world, vp, false); pass(4)
+        drawLand(vp, NONE, true, false); pass(5)
         drawSky(1f)
         drawWater(lakeR)
 
@@ -543,8 +554,9 @@ class Renderer(quality: Quality) {
         for (l in near) l.n = 0
         for (l in card) l.n = 0
         for (l in cast) l.n = 0
+        for (l in castNear) l.n = 0
         bushes.n = 0
-        val d0 = quality.treeLod; val d1 = d0 * 2.6f
+        val d0 = if (lite) quality.treeLod * 0.6f else quality.treeLod; val d1 = d0 * 2.6f
         val end = quality.drawDistance
         var lamp = 0
         for (c in chunks) {
@@ -565,7 +577,7 @@ class Renderer(quality: Quality) {
                 val k = c.treeKind[i].toInt()
                 val inn = ss(end, end * 0.93f, d)
                 if (k == Flora.BUSH) { if (d < 150f && seen) copy(t, i, bushes, x, y, z, ss(150f, 120f, d)); continue }
-                if (casts && d < 150f) copy(t, i, cast[k], x, y, z, 1f)
+                if (casts && d < (if (lite) 70f else 150f)) { copy(t, i, cast[k], x, y, z, 1f); if (d < 62f) copy(t, i, castNear[k], x, y, z, 1f) }
                 if (!seen || !visible(x, z, 5f)) continue
                 if (d < d0) copy(t, i, near[k * 2], x, y, z, 1f)
                 else if (d < d0 * 1.18f) { val q = (d - d0) / (d0 * 0.18f); copy(t, i, near[k * 2], x, y, z, 1f - q); copy(t, i, near[k * 2 + 1], x, y, z, -(1f - q) - 1e-4f) }
@@ -579,6 +591,7 @@ class Renderer(quality: Quality) {
         for (l in near) { treeAt[at++] = n; n += l.n }
         for (l in card) { treeAt[at++] = n; n += l.n }
         for (l in cast) { treeAt[at++] = n; n += l.n }
+        for (l in castNear) { treeAt[at++] = n; n += l.n }
         treeAt[at] = n; n += bushes.n
         val words = n * Instances.STRIDE
         if (scratch.capacity() < words) scratch = direct(words + words / 2)
@@ -586,6 +599,7 @@ class Renderer(quality: Quality) {
         for (l in near) scratch.put(l.data, 0, l.n * Instances.STRIDE)
         for (l in card) scratch.put(l.data, 0, l.n * Instances.STRIDE)
         for (l in cast) scratch.put(l.data, 0, l.n * Instances.STRIDE)
+        for (l in castNear) scratch.put(l.data, 0, l.n * Instances.STRIDE)
         scratch.put(bushes.data, 0, bushes.n * Instances.STRIDE)
         scratch.flip()
         gl.bindVertexArray(0)
@@ -636,8 +650,8 @@ class Renderer(quality: Quality) {
             drawSolids(oneM, SHADOW, if (c == 0) 60f else 200f)
             use(pPlantSh); gl.activeTexture(7); gl.bindTexture(tFoliage)
             gl.uniformMatrix4(cur.u[U_VP], 1, oneM); u4(U_ORIGIN, 0f, 0f, 0f, 0f); u4(U_GRASS, 0f, SWAY, 0f, 0f)
-            for (k in 0 until Flora.TREES) drawPlants(k + (if (c == 0) 0 else Flora.LOD1), treeVbo, treeAt[Flora.TREES * 3 + k], cast[k].n)
-            if (c == 0) drawPlants(Flora.BUSH, treeVbo, treeAt[Flora.TREES * 4], bushes.n)
+            for (k in 0 until Flora.TREES) if (c == 0) drawPlants(k + Flora.LOD1, treeVbo, treeAt[Flora.TREES * 4 + k], castNear[k].n) else drawPlants(k + Flora.LOD1, treeVbo, treeAt[Flora.TREES * 3 + k], cast[k].n)
+            if (c == 0) drawPlants(Flora.BUSH, treeVbo, treeAt[Flora.TREES * 5], bushes.n)
         }
         gl.disable(Gl.POLYGON_OFFSET_FILL)
     }
@@ -691,7 +705,7 @@ class Renderer(quality: Quality) {
 
     private fun drawRoad(wetR: Float) {
         use(pRoad)
-        gl.uniformMatrix4(cur.u[U_VP], 1, vp); u4(U_MODE, 1f, -1e6f, 0f, if (quality.reflectionRes > 0) wetR else 0f)
+        gl.uniformMatrix4(cur.u[U_VP], 1, vp); u4(U_MODE, 1f, -1e6f, 0f, if (quality.reflectionRes > 0 && !lite) wetR else 0f)
         for (c in chunks) {
             if (!live(c) || !visible((c.originX - camX).toFloat() + c.cx, (c.originZ - camZ).toFloat() + c.cz, 22f)) continue
             originMatrix(c.originX, c.originZ); gl.bindVertexArray(c.mesh.vao); elements(0, c.roadN)
@@ -720,6 +734,7 @@ class Renderer(quality: Quality) {
             val x = (c.originX - camX).toFloat() + c.cx; val z = (c.originZ - camZ).toFloat() + c.cz
             if (x * x + z * z > reach * reach || (mode != SHADOW && !visible(x, z, 60f))) continue
             originMatrix(c.originX, c.originZ); gl.bindVertexArray(c.mesh.vao); elements(c.solidFirst, c.solidN)
+            if (x * x + z * z < (if (mode == NONE) 270f * 270f else 70f * 70f)) elements(c.postFirst, c.postN)
         }
         if (mode == SHADOW) return
         gl.bindVertexArray(modelGpu.vao)
@@ -755,10 +770,10 @@ class Renderer(quality: Quality) {
         u4(U_ORIGIN, 0f, 0f, 0f, 0f); u4(U_GRASS, 0f, SWAY, 0f, 0f)
         for (k in 0 until Flora.TREES) {
             // in reflections the reduced model is plenty
-            if (mirror) { drawPlants(k + Flora.LOD1, treeVbo, treeAt[k * 2], near[k * 2].n); drawPlants(k + Flora.LOD1, treeVbo, treeAt[k * 2 + 1], near[k * 2 + 1].n) }
+            if (mirror) { drawPlants(k + Flora.LOD1, treeVbo, treeAt[k * 2], near[k * 2].n) }
             else { drawPlants(k, treeVbo, treeAt[k * 2], near[k * 2].n); drawPlants(k + Flora.LOD1, treeVbo, treeAt[k * 2 + 1], near[k * 2 + 1].n) }
         }
-        drawPlants(Flora.BUSH, treeVbo, treeAt[Flora.TREES * 4], bushes.n)
+        drawPlants(Flora.BUSH, treeVbo, treeAt[Flora.TREES * 5], bushes.n)
         if (!mirror && quality.grass > 0f) {
             u4(U_GRASS, quality.grassDistance, 0.10f, 0f, 0f)
             for (c in chunks) {
@@ -773,7 +788,10 @@ class Renderer(quality: Quality) {
         gl.bindTexture(tImpostor)
         u4(U_CUT, 0.40f, on, simple, 0f); u4(U_GRASS, 0f, SWAY, 0f, 0f)
         u4(U_ORIGIN, 0f, 0f, 0f, 1f)
-        for (k in 0 until Flora.TREES) drawPlants(k + Flora.IMPOSTOR, treeVbo, treeAt[Flora.TREES * 2 + k], card[k].n)
+        for (k in 0 until Flora.TREES) {
+            drawPlants(k + Flora.IMPOSTOR, treeVbo, treeAt[Flora.TREES * 2 + k], card[k].n)
+            if (mirror) drawPlants(k + Flora.IMPOSTOR, treeVbo, treeAt[k * 2 + 1], near[k * 2 + 1].n)
+        }
         for (c in farChunks) {
             if (!live(c)) continue
             u4(U_ORIGIN, (c.originX - camX).toFloat(), (-camY).toFloat(), (c.originZ - camZ).toFloat(), 1f)
@@ -801,7 +819,7 @@ class Renderer(quality: Quality) {
         scratch.clear(); for (k in 0 until 18) scratch.put(b[k].toRawBits()); scratch.flip()
         gl.bindBuffer(Gl.ARRAY_BUFFER, waterVbo); gl.bufferData(Gl.ARRAY_BUFFER, scratch, 18, true)
         use(pWater)
-        gl.uniformMatrix4(cur.u[U_VP], 1, vp); u4(U_MODE, 0f, 0f, 0f, if (quality.reflectionRes > 0) lakeR else 0f)
+        gl.uniformMatrix4(cur.u[U_VP], 1, vp); u4(U_MODE, 0f, 0f, 0f, if (quality.reflectionRes > 0 && !lite) lakeR else 0f)
         gl.drawArrays(0, 6); drawCalls++
     }
 
@@ -873,7 +891,7 @@ class Renderer(quality: Quality) {
                 part(when (o.kind) { Kind.CONE -> Models.CONE; Kind.BARRIER -> Models.BARRIER; else -> Models.SIGN }, model)
             }
         }
-        if (shade) { u4(U_TINT, 1f, 1f, 1f, 0.9f - 0.45f * env.night); u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f) }
+        if (shade) { u4(U_TINT, 1f, 1f, 1f, 1.0f); u4(U_MODE, 1f, 0f, if (mode == MIRROR) 1f else 0f, 0f) }
         for (p in world.pickups) {
             if (!p.active) continue
             val ds = (p.s - world.s).toFloat()

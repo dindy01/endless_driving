@@ -217,7 +217,8 @@ class MainActivity : ComponentActivity(), GameController.Listener, GameSurface.F
         findViewById<TextView>(R.id.txtScore).text = fmt(score)
         findViewById<TextView>(R.id.txtBest).text = getString(R.string.best_fmt, fmt(maxOf(previous, score)))
         findViewById<View>(R.id.txtNewBest).visibility = vis(newBest)
-        findViewById<TextView>(R.id.txtStats).text = getString(R.string.stats_fmt, w.distance.toInt(), w.coins, w.nearMisses, w.combo.best)
+        findViewById<View>(R.id.txtBest).visibility = vis(!newBest)
+        findViewById<TextView>(R.id.txtStats).text = getString(R.string.stats_fmt, "%.1f".format(w.distance / 1000f), w.coins, w.nearMisses, w.combo.best)
         btnContinue.visibility = vis(gate.continueAvailable() && ads.rewardedReady)
         controller.paused = false
         show(Screen.GAME_OVER)

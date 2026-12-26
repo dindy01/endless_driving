@@ -34,7 +34,7 @@ class Chunk {
     var cx = 0f; var cz = 0f; var midY = 0f
     val mesh = GpuMesh()
     // index ranges in [mesh]: road, verge, solid props
-    var roadN = 0; var landFirst = 0; var landN = 0; var solidFirst = 0; var solidN = 0
+    var roadN = 0; var landFirst = 0; var landN = 0; var solidFirst = 0; var solidN = 0; var postFirst = 0; var postN = 0
     /** Trees and bushes (level of detail is chosen per frame on the CPU). */
     val trees = Instances(96)
     val treeKind = ByteArray(512)
@@ -131,6 +131,9 @@ class ChunkMesher(private val models: Models) {
         for (k in byKind) k.n = 0
         furniture(chunk, index)
         chunk.solidN = b.ni - chunk.solidFirst
+        chunk.postFirst = b.ni
+        posts()
+        chunk.postN = b.ni - chunk.postFirst
         plants(chunk, q)
 
         plantData.n = 0
@@ -240,6 +243,12 @@ class ChunkMesher(private val models: Models) {
                     b.index(a, a + np, a + np + 1); b.index(a, a + np + 1, a + 1)
                 }
             }
+        }
+    }
+
+    private fun posts() {
+        val x0 = Cfg.RAIL_X + 0.05f
+        for (side in intArrayOf(-1, 1)) {
             for (j in 0 until SAMPLES step 2) at(Models.RAIL_POST, j, x0 * side, 0f, if (side > 0) 0f else 3.1415927f)
             at(Models.MARKER, 6, (Cfg.RAIL_X + 0.75f) * side, -0.12f, 0f)
         }

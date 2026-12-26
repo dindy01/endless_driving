@@ -133,7 +133,7 @@ fun main(args: Array<String>) {
         "shots" -> for (s in args.getOrNull(2)?.split(",") ?: SCENES) {
             val t = System.nanoTime()
             st.scene(s); st.draw(3); st.save(File(args[1], "$s.png"))
-            println("$s  %.1fs  draws=${st.renderer.drawCalls} tris=${st.renderer.triangles}".format((System.nanoTime() - t) / 1e9))
+            println("$s  %.1fs  draws=${st.renderer.drawCalls} tris=${st.renderer.triangles} ${st.renderer.passTriangles.joinToString("/")}".format((System.nanoTime() - t) / 1e9))
         }
         "look" -> { st.scene(args[2]); for (a in args.drop(3)) { st.renderer.freeCamera = a.substringAfter(':').split(',').map { it.toFloat() }.toFloatArray(); repeat(2) { st.renderer.draw(st.world, 0f) }; st.save(File(args[1], a.substringBefore(':') + ".png")) } }
         "seq" -> { st.scene(args[2]); for (i in 0 until args[3].toInt()) { st.draw(1); st.save(File(args[1], "%s_%03d.png".format(args[2], i))) } }
